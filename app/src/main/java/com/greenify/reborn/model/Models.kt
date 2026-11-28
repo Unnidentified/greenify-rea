@@ -1,5 +1,6 @@
 package com.greenify.reborn.model
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 enum class WorkingMode(val displayName: String, val description: String) {
@@ -20,6 +21,7 @@ enum class ThemeMode(val displayName: String) {
     LIGHT("Light"),
     DARK("Dark"),
     SAGE_LIGHT("Sage Light"),
+    FOREST_MUTED("Forest Muted"),
     FOREST_DARK("Forest Dark"),
     MIST_LIGHT("Mist Light"),
     MIDNIGHT_DARK("Midnight Dark");
@@ -27,7 +29,7 @@ enum class ThemeMode(val displayName: String) {
     fun resolveDarkTheme(systemDark: Boolean): Boolean = when (this) {
         SYSTEM -> systemDark
         LIGHT, SAGE_LIGHT, MIST_LIGHT -> false
-        DARK, FOREST_DARK, MIDNIGHT_DARK -> true
+        DARK, FOREST_MUTED, FOREST_DARK, MIDNIGHT_DARK -> true
     }
 }
 
@@ -61,12 +63,32 @@ enum class AppFilterChip(val label: String) {
     CONFIGURED("Configured"),
 }
 
+enum class AppSortOrder(val label: String) {
+    AWAKE_FIRST("Awake First"),
+    NAME_ASC("Name A–Z"),
+    MOST_WAKEUPS("Most Wake-ups"),
+    RECENTLY_NAPPED("Recently Napped"),
+}
+
+object DevicePresets {
+    const val PLAY_STORE_PACKAGE = "com.android.vending"
+    const val OPLUS_CAMERA_PACKAGE = "com.oplus.camera"
+}
+
 @Serializable
 enum class HibernationStrategy(val displayName: String, val description: String) {
     GLOBAL_DEFAULT("Global Default", "Follow global Shallow / Force-stop engine setting"),
-    DEEP_FORCE_STOP("Deep Force-Stop", "Always force-stop and move to target standby bucket"),
+    DEEP_FORCE_STOP("Deep Force-Stop", "Always force-stop, idle UID, and restrict standby bucket"),
     SHALLOW_STANDBY("Shallow Standby", "Restrict standby bucket without force-stopping"),
+    DEEP_FREEZE("Deep Freeze (Clears Cache)", "Android native app hibernation (clears app cache until reopened)"),
     EXEMPT("Exempt (Never Nap)", "Always exclude from batch & scheduled hibernation"),
+}
+
+@Serializable
+enum class HardenedNapMode(val displayName: String) {
+    INHERIT("Follow Global"),
+    ENABLED("Hardened Nap"),
+    DISABLED("Standard Nap"),
 }
 
 @Serializable
@@ -89,12 +111,16 @@ data class PerAppPolicy(
     val strategy: HibernationStrategy = HibernationStrategy.GLOBAL_DEFAULT,
     val recentsProtection: RecentsProtection = RecentsProtection.INHERIT,
     val autoCloseOnSwipe: SwipeCloseMode = SwipeCloseMode.INHERIT,
+    val hardenedNap: HardenedNapMode = HardenedNapMode.INHERIT,
+    val trackWakeups: Boolean = true,
 ) {
     val isDefault: Boolean
         get() = !includeInScheduledNaps &&
             strategy == HibernationStrategy.GLOBAL_DEFAULT &&
             recentsProtection == RecentsProtection.INHERIT &&
-            autoCloseOnSwipe == SwipeCloseMode.INHERIT
+            autoCloseOnSwipe == SwipeCloseMode.INHERIT &&
+            hardenedNap == HardenedNapMode.INHERIT &&
+            trackWakeups
 }
 
 enum class AppOpRestriction(
@@ -154,6 +180,7 @@ data class WakeupEvent(
     val cause: String = "Woke from nap",
 )
 
+@Immutable
 data class AppWakeupSummary(
     val totalCount: Int = 0,
     val last24hCount: Int = 0,
@@ -161,6 +188,7 @@ data class AppWakeupSummary(
     val recentEvents: List<WakeupEvent> = emptyList(),
 )
 
+@Immutable
 data class AppEntry(
     val packageName: String,
     val label: String,
@@ -211,6 +239,7 @@ data class EngineLogEntry(
     val detail: String? = null,
 )
 
+@Immutable
 data class EnvironmentStatus(
     val shizukuInstalled: Boolean,
     val shizukuRunning: Boolean,
@@ -267,7 +296,12 @@ data class BackupSnapshot(
     val includeSystemApps: Boolean = false,
     val geekExtrasEnabled: Boolean = false,
     val forceMaxRefreshRate: Boolean = true,
+    val disableScrollBounce: Boolean = true,
     val menuBarTint: Boolean = false,
+    val droidSpacesUi: Boolean = false,
+    val hardenedNapEnabled: Boolean = false,
+    val playStoreFreezePreset: Boolean = false,
+    val onePlusCameraPreset: Boolean = false,
     val autoCloseSwipedRecents: Boolean = false,
     val autoCloseSwipedOnlyMarked: Boolean = false,
     val defaultTargetBucket: String = StandbyBucket.RESTRICTED.name,

@@ -21,6 +21,7 @@ import com.greenify.reborn.engine.WakeupRecord
 import com.greenify.reborn.engine.WakeupTracker
 import com.greenify.reborn.model.AppComponentInfo
 import com.greenify.reborn.model.AppEntry
+import com.greenify.reborn.model.AppWakeupSummary
 import com.greenify.reborn.model.ComponentType
 import com.greenify.reborn.model.EnvironmentStatus
 import com.greenify.reborn.model.LiveRuntimeSignals
@@ -163,7 +164,7 @@ class DeviceAppRepository(private val context: Context) {
             val lastNap = lastNappedTimestamps[pkg]
             val usageWake = usageSignals.latestWakeups[pkg]
 
-            if (wakeupTrackerEnabled && lastNap != null) {
+            if (wakeupTrackerEnabled && policy.trackWakeups && lastNap != null) {
                 observations += WakeupReconcileInput(
                     packageName = pkg,
                     isStopped = isStopped,
@@ -210,7 +211,11 @@ class DeviceAppRepository(private val context: Context) {
 
         val entries = rawRows.map { entry ->
             entry.copy(
-                wakeupSummary = WakeupTracker.summarize(reconciledRecords[entry.packageName], nowMillis),
+                wakeupSummary = if (entry.policy.trackWakeups) {
+                    WakeupTracker.summarize(reconciledRecords[entry.packageName], nowMillis)
+                } else {
+                    AppWakeupSummary()
+                },
             )
         }.sortedWith(
             compareByDescending<AppEntry> { it.inRecents }
@@ -222,6 +227,29 @@ class DeviceAppRepository(private val context: Context) {
             apps = entries,
             updatedWakeupRecords = reconciledRecords,
         )
+    }
+
+    suspend fun queryStoppedStates(): Map<String, Boolean> = withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        val installed = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledPackages(0)
+            }
+        }.getOrDefault(emptyList())
+        val result = HashMap<String, Boolean>(installed.size)
+        for (pkgInfo in installed) {
+            val info = pkgInfo.applicationInfo ?: continue
+            result[pkgInfo.packageName] = (info.flags and ApplicationInfo.FLAG_STOPPED) != 0
+        }
+        result
+    }
+
+    suspend fun isAnyAudioPlayingSystemWide(): Boolean = withContext(Dispatchers.IO) {
+        val audioManager = context.getSystemService(AudioManager::class.java)
+        runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
     }
 
     suspend fun loadAppComponents(packageName: String): List<AppComponentInfo> =

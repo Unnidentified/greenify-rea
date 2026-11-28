@@ -2,6 +2,7 @@ package com.greenify.reborn.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.runtime.Immutable
 import com.greenify.reborn.engine.WakeupRecord
 import com.greenify.reborn.model.BackupSnapshot
 import com.greenify.reborn.model.HibernationEvent
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+@Immutable
 data class UserSettingsState(
     val workingMode: WorkingMode = WorkingMode.AUTO,
     val rootVerifiedPreviously: Boolean = false,
@@ -38,11 +40,16 @@ data class UserSettingsState(
     val autoCloseSwipedOnlyMarked: Boolean = false,
     val quickActionNotificationEnabled: Boolean = false,
     val geekExtrasEnabled: Boolean = false,
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val dynamicColor: Boolean = true,
+    val themeMode: ThemeMode = ThemeMode.FOREST_MUTED,
+    val dynamicColor: Boolean = false,
     val forceMaxRefreshRate: Boolean = true,
+    val disableScrollBounce: Boolean = true,
     val liquidGlassBottomBar: Boolean = true,
     val menuBarTint: Boolean = false,
+    val droidSpacesUi: Boolean = false,
+    val hardenedNapEnabled: Boolean = false,
+    val playStoreFreezePreset: Boolean = false,
+    val onePlusCameraPreset: Boolean = false,
     val includeSystemApps: Boolean = false,
     val perAppPolicies: Map<String, PerAppPolicy> = emptyMap(),
     val managedPackages: Set<String> = emptySet(),
@@ -70,7 +77,7 @@ class AppPreferences(context: Context) {
             ?: WorkingMode.AUTO
         val themeMode = prefs.getString(KEY_THEME_MODE, null)
             ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
-            ?: ThemeMode.SYSTEM
+            ?: ThemeMode.FOREST_MUTED
         val defaultBucket = prefs.getString(KEY_DEFAULT_TARGET_BUCKET, null)
             ?.let { runCatching { StandbyBucket.valueOf(it) }.getOrNull() }
             ?.takeIf { it.shellArg != null }
@@ -126,10 +133,15 @@ class AppPreferences(context: Context) {
             quickActionNotificationEnabled = prefs.getBoolean(KEY_QUICK_ACTION_NOTIF, false),
             geekExtrasEnabled = prefs.getBoolean(KEY_GEEK_EXTRAS, false),
             themeMode = themeMode,
-            dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, true),
+            dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, false),
             forceMaxRefreshRate = prefs.getBoolean(KEY_FORCE_MAX_REFRESH_RATE, true),
+            disableScrollBounce = prefs.getBoolean(KEY_DISABLE_SCROLL_BOUNCE, true),
             liquidGlassBottomBar = prefs.getBoolean(KEY_LIQUID_GLASS_BOTTOM_BAR, true),
             menuBarTint = prefs.getBoolean(KEY_MENU_BAR_TINT, false),
+            droidSpacesUi = prefs.getBoolean(KEY_DROIDSPACES_UI, false),
+            hardenedNapEnabled = prefs.getBoolean(KEY_HARDENED_NAP, false),
+            playStoreFreezePreset = prefs.getBoolean(KEY_PLAY_STORE_PRESET, false),
+            onePlusCameraPreset = prefs.getBoolean(KEY_ONEPLUS_CAMERA_PRESET, false),
             includeSystemApps = prefs.getBoolean(KEY_INCLUDE_SYSTEM, false),
             perAppPolicies = policies,
             managedPackages = scheduledPackages,
@@ -251,6 +263,11 @@ class AppPreferences(context: Context) {
         _state.update { it.copy(forceMaxRefreshRate = enabled) }
     }
 
+    fun setDisableScrollBounce(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DISABLE_SCROLL_BOUNCE, enabled).apply()
+        _state.update { it.copy(disableScrollBounce = enabled) }
+    }
+
     fun setLiquidGlassBottomBar(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_LIQUID_GLASS_BOTTOM_BAR, enabled).apply()
         _state.update { it.copy(liquidGlassBottomBar = enabled) }
@@ -259,6 +276,26 @@ class AppPreferences(context: Context) {
     fun setMenuBarTint(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_MENU_BAR_TINT, enabled).apply()
         _state.update { it.copy(menuBarTint = enabled) }
+    }
+
+    fun setDroidSpacesUi(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DROIDSPACES_UI, enabled).apply()
+        _state.update { it.copy(droidSpacesUi = enabled) }
+    }
+
+    fun setHardenedNapEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HARDENED_NAP, enabled).apply()
+        _state.update { it.copy(hardenedNapEnabled = enabled) }
+    }
+
+    fun setPlayStoreFreezePreset(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_PLAY_STORE_PRESET, enabled).apply()
+        _state.update { it.copy(playStoreFreezePreset = enabled) }
+    }
+
+    fun setOnePlusCameraPreset(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ONEPLUS_CAMERA_PRESET, enabled).apply()
+        _state.update { it.copy(onePlusCameraPreset = enabled) }
     }
 
     fun setIncludeSystemApps(include: Boolean) {
@@ -365,7 +402,12 @@ class AppPreferences(context: Context) {
             includeSystemApps = current.includeSystemApps,
             geekExtrasEnabled = current.geekExtrasEnabled,
             forceMaxRefreshRate = current.forceMaxRefreshRate,
+            disableScrollBounce = current.disableScrollBounce,
             menuBarTint = current.menuBarTint,
+            droidSpacesUi = current.droidSpacesUi,
+            hardenedNapEnabled = current.hardenedNapEnabled,
+            playStoreFreezePreset = current.playStoreFreezePreset,
+            onePlusCameraPreset = current.onePlusCameraPreset,
             autoCloseSwipedRecents = current.autoCloseSwipedRecents,
             autoCloseSwipedOnlyMarked = current.autoCloseSwipedOnlyMarked,
             defaultTargetBucket = current.defaultTargetBucket.name,
@@ -418,7 +460,12 @@ class AppPreferences(context: Context) {
             .putBoolean(KEY_INCLUDE_SYSTEM, snapshot.includeSystemApps)
             .putBoolean(KEY_GEEK_EXTRAS, snapshot.geekExtrasEnabled)
             .putBoolean(KEY_FORCE_MAX_REFRESH_RATE, snapshot.forceMaxRefreshRate)
+            .putBoolean(KEY_DISABLE_SCROLL_BOUNCE, snapshot.disableScrollBounce)
             .putBoolean(KEY_MENU_BAR_TINT, snapshot.menuBarTint)
+            .putBoolean(KEY_DROIDSPACES_UI, snapshot.droidSpacesUi)
+            .putBoolean(KEY_HARDENED_NAP, snapshot.hardenedNapEnabled)
+            .putBoolean(KEY_PLAY_STORE_PRESET, snapshot.playStoreFreezePreset)
+            .putBoolean(KEY_ONEPLUS_CAMERA_PRESET, snapshot.onePlusCameraPreset)
             .putBoolean(KEY_AUTO_CLOSE_SWIPED_RECENTS, snapshot.autoCloseSwipedRecents)
             .putBoolean(KEY_AUTO_CLOSE_SWIPED_ONLY_MARKED, snapshot.autoCloseSwipedOnlyMarked)
             .putString(KEY_PER_APP_POLICIES, json.encodeToString(sanitizedPolicies))
@@ -445,7 +492,12 @@ class AppPreferences(context: Context) {
                 includeSystemApps = snapshot.includeSystemApps,
                 geekExtrasEnabled = snapshot.geekExtrasEnabled,
                 forceMaxRefreshRate = snapshot.forceMaxRefreshRate,
+                disableScrollBounce = snapshot.disableScrollBounce,
                 menuBarTint = snapshot.menuBarTint,
+                droidSpacesUi = snapshot.droidSpacesUi,
+                hardenedNapEnabled = snapshot.hardenedNapEnabled,
+                playStoreFreezePreset = snapshot.playStoreFreezePreset,
+                onePlusCameraPreset = snapshot.onePlusCameraPreset,
                 autoCloseSwipedRecents = snapshot.autoCloseSwipedRecents,
                 autoCloseSwipedOnlyMarked = snapshot.autoCloseSwipedOnlyMarked,
                 perAppPolicies = sanitizedPolicies,
@@ -479,8 +531,13 @@ class AppPreferences(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
         private const val KEY_FORCE_MAX_REFRESH_RATE = "force_max_refresh_rate"
+        private const val KEY_DISABLE_SCROLL_BOUNCE = "disable_scroll_bounce"
         private const val KEY_LIQUID_GLASS_BOTTOM_BAR = "liquid_glass_bottom_bar"
         private const val KEY_MENU_BAR_TINT = "menu_bar_tint"
+        private const val KEY_DROIDSPACES_UI = "droidspaces_ui"
+        private const val KEY_HARDENED_NAP = "hardened_nap_enabled"
+        private const val KEY_PLAY_STORE_PRESET = "play_store_freeze_preset"
+        private const val KEY_ONEPLUS_CAMERA_PRESET = "oneplus_camera_preset"
         private const val KEY_INCLUDE_SYSTEM = "include_system"
         private const val KEY_PER_APP_POLICIES = "per_app_policies"
         private const val KEY_MANAGED_PACKAGES = "managed_packages"

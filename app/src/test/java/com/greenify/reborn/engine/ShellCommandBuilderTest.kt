@@ -5,8 +5,11 @@ import com.greenify.reborn.data.UserSettingsState
 import com.greenify.reborn.model.AppEntry
 import com.greenify.reborn.model.AppFilterChip
 import com.greenify.reborn.model.AppOpRestriction
+import com.greenify.reborn.model.AppSortOrder
 import com.greenify.reborn.model.AppWakeupSummary
+import com.greenify.reborn.model.DevicePresets
 import com.greenify.reborn.model.EnvironmentStatus
+import com.greenify.reborn.model.HardenedNapMode
 import com.greenify.reborn.model.HibernationStrategy
 import com.greenify.reborn.model.PerAppPolicy
 import com.greenify.reborn.model.RecentsProtection
@@ -58,11 +61,48 @@ class ShellCommandBuilderTest {
         assertEquals(
             listOf(
                 "am force-stop --user 0 com.example.one",
+                "cmd activity make-uid-idle --user 0 com.example.one",
                 "am set-standby-bucket --user 0 com.example.one rare",
                 "am set-standby-bucket --user 0 com.example.two rare",
             ),
             commands,
         )
+    }
+
+    @Test
+    fun `hardened nap, deep freeze, and device presets emit expected one-shot commands`() {
+        val hardened = ShellCommandBuilder.buildHibernationCommands(
+            packages = listOf("com.example.alpha", DevicePresets.PLAY_STORE_PACKAGE),
+            globalShallowMode = false,
+            targetBucket = StandbyBucket.RESTRICTED,
+            perAppPolicies = mapOf(
+                "com.example.alpha" to PerAppPolicy(hardenedNap = HardenedNapMode.ENABLED),
+            ),
+            userId = 0,
+            globalHardenedNap = false,
+            playStoreFreezePreset = true,
+        )
+        assertTrue(hardened.contains("cmd activity make-uid-idle --user 0 com.example.alpha"))
+        assertTrue(hardened.contains("cmd appops set --user 0 com.example.alpha RUN_ANY_IN_BACKGROUND ignore"))
+        assertTrue(hardened.contains("cmd appops set --user 0 com.example.alpha RUN_USER_INITIATED_JOBS ignore"))
+        assertTrue(hardened.contains("pm disable-user --user 0 com.android.vending"))
+
+        val deepFreeze = ShellCommandBuilder.buildHibernationCommands(
+            packages = listOf("com.example.beta"),
+            globalShallowMode = false,
+            targetBucket = StandbyBucket.RESTRICTED,
+            perAppPolicies = mapOf("com.example.beta" to PerAppPolicy(strategy = HibernationStrategy.DEEP_FREEZE)),
+            userId = 0,
+        )
+        assertTrue(deepFreeze.contains("cmd app_hibernation set-state --user 0 com.example.beta true"))
+
+        val camEnable = ShellCommandBuilder.buildOnePlusCameraPresetCommands(enable = true, userId = 0)
+        assertTrue(camEnable.contains("cmd appops set --user 0 com.oplus.camera WAKE_LOCK ignore"))
+        assertTrue(camEnable.contains("am force-stop --user 0 com.oplus.camera"))
+
+        val camDisable = ShellCommandBuilder.buildOnePlusCameraPresetCommands(enable = false, userId = 0)
+        assertTrue(camDisable.contains("cmd appops set --user 0 com.oplus.camera WAKE_LOCK default"))
+        assertFalse(camDisable.any { it.startsWith("am force-stop") })
     }
 
     @Test
@@ -92,6 +132,43 @@ class ShellCommandBuilderTest {
 
         assertEquals(
             setOf("com.spotify.music", "com.example.notes"),
+            ShellCommandBuilder.parseRecentsPackages(sample),
+        )
+    }
+
+    @Test
+    fun `parseRecentsPackages prefers Visible recent tasks and ignores stale or excluded tasks`() {
+        val sample = """
+            mHiddenTasks=[Task{2153469 #624 type=standard A=10422:com.github.android}]
+              Recent tasks:
+              * Recent #0: Task{2b127bd #667 type=standard A=10490:com.greenify.reborn.debug}
+                Activities=[ActivityRecord{231332663 u0 com.greenify.reborn.debug/.MainActivity t667}]
+                mHasBeenVisible=true
+              * Recent #1: Task{37decdd #116 type=standard A=10236:com.google.android.youtube}
+                Activities=[]
+                mHasBeenVisible=false
+
+              Visible recent tasks (most recent first):
+              * RecentTaskInfo #0:
+                id=667 userId=0 hasTask=true lastActiveTime=472771825
+                realActivity={com.greenify.reborn.debug/com.greenify.reborn.MainActivity}
+                isExcluded=false activityType=standard
+              * RecentTaskInfo #1:
+                id=668 userId=0 hasTask=true lastActiveTime=472771800
+                realActivity={com.brave.browser/com.google.android.apps.chrome.Main}
+                isExcluded=false activityType=standard
+              * RecentTaskInfo #2:
+                id=669 userId=0 hasTask=true lastActiveTime=472771700
+                realActivity={com.oplus.systemhelper/.Trampoline}
+                isExcluded=true activityType=standard
+              * RecentTaskInfo #3:
+                id=670 userId=0 hasTask=false lastActiveTime=472771600
+                realActivity={com.google.android.youtube/.MainActivity}
+                isExcluded=false activityType=standard
+        """.trimIndent()
+
+        assertEquals(
+            setOf("com.brave.browser"),
             ShellCommandBuilder.parseRecentsPackages(sample),
         )
     }
@@ -227,18 +304,28 @@ class ShellCommandBuilderTest {
     }
 
     @Test
-    fun `default theme follows system with monet and max refresh rate enabled`() {
-        assertEquals(ThemeMode.SYSTEM, UserSettingsState().themeMode)
-        assertTrue(UserSettingsState().dynamicColor)
+    fun `default filters are user and awake, and default theme is forest muted without monet override`() {
+        assertEquals(setOf(AppFilterChip.USER, AppFilterChip.AWAKE), MainUiState().activeFilters)
+        assertEquals(ThemeMode.FOREST_MUTED, UserSettingsState().themeMode)
+        assertFalse(UserSettingsState().dynamicColor)
         assertFalse(UserSettingsState().menuBarTint)
+        assertFalse(UserSettingsState().droidSpacesUi)
+        assertFalse(UserSettingsState().hardenedNapEnabled)
+        assertFalse(UserSettingsState().playStoreFreezePreset)
+        assertFalse(UserSettingsState().onePlusCameraPreset)
         assertTrue(UserSettingsState().forceMaxRefreshRate)
+        assertTrue(UserSettingsState().disableScrollBounce)
         assertEquals(SwipeCloseMode.INHERIT, PerAppPolicy().autoCloseOnSwipe)
+        assertTrue(PerAppPolicy().trackWakeups)
         assertTrue(PerAppPolicy().isDefault)
+        assertFalse(PerAppPolicy(trackWakeups = false).isDefault)
+        assertFalse(PerAppPolicy(hardenedNap = HardenedNapMode.ENABLED).isDefault)
         assertFalse(PerAppPolicy(autoCloseOnSwipe = SwipeCloseMode.ALWAYS_CLOSE).isDefault)
         assertTrue(UserSettingsState().excludeRecentsApps)
         assertTrue(UserSettingsState().protectActiveAudioApps)
         assertTrue(ThemeMode.SYSTEM.resolveDarkTheme(systemDark = true))
         assertFalse(ThemeMode.SYSTEM.resolveDarkTheme(systemDark = false))
+        assertTrue(ThemeMode.FOREST_MUTED.resolveDarkTheme(systemDark = false))
         assertTrue(ThemeMode.FOREST_DARK.resolveDarkTheme(systemDark = false))
         assertTrue(ThemeMode.MIDNIGHT_DARK.resolveDarkTheme(systemDark = false))
         assertFalse(ThemeMode.SAGE_LIGHT.resolveDarkTheme(systemDark = true))

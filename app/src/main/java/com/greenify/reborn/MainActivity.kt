@@ -14,20 +14,24 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -38,8 +42,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.greenify.reborn.model.ResolvedBackend
@@ -47,24 +51,14 @@ import com.greenify.reborn.ui.GreenifyViewModel
 import com.greenify.reborn.ui.components.AnimatedLogoSplashOverlay
 import com.greenify.reborn.ui.components.AppIconCache
 import com.greenify.reborn.ui.components.FlowyBottomSheet
-import com.greenify.reborn.ui.components.LiquidBottomTabs
-import com.greenify.reborn.ui.components.LiquidTabItem
-import com.greenify.reborn.ui.components.ProgressiveAcrylicStatusBar
-import com.greenify.reborn.ui.components.recordLayerBackdrop
-import com.greenify.reborn.ui.components.rememberLayerBackdrop
+import com.greenify.reborn.ui.droidspaces.DroidSpacesShell
 import com.greenify.reborn.ui.home.AppDetailSheet
 import com.greenify.reborn.ui.home.BatchAdjustmentsSheet
-import com.greenify.reborn.ui.home.HibernationScreen
 import com.greenify.reborn.ui.settings.RawLogsSheet
 import com.greenify.reborn.ui.settings.SettingsScreen
 import com.greenify.reborn.ui.theme.GreenifyRebornTheme
 import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
-
-private enum class TopTab(val label: String) {
-    HOME("Home"),
-    SETTINGS("Settings"),
-}
 
 class MainActivity : ComponentActivity() {
 
@@ -238,25 +232,7 @@ private fun GreenifyReaShell(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val logs by viewModel.logs.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    var currentTab by remember { mutableStateOf(TopTab.HOME) }
-    var isBottomBarCollapsed by remember { mutableStateOf(false) }
-    val pagerState = rememberPagerState(initialPage = currentTab.ordinal, pageCount = { TopTab.entries.size })
     val context = androidx.compose.ui.platform.LocalContext.current
-
-    LaunchedEffect(currentTab) {
-        isBottomBarCollapsed = false
-        if (pagerState.currentPage != currentTab.ordinal) {
-            pagerState.animateScrollToPage(currentTab.ordinal)
-        }
-    }
-    val screenBackdrop = rememberLayerBackdrop()
-    val homeLeafIcon = ImageVector.vectorResource(R.drawable.ic_tile_leaf)
-    val liquidTabs = remember(homeLeafIcon) {
-        listOf(
-            LiquidTabItem(label = TopTab.HOME.label, icon = homeLeafIcon),
-            LiquidTabItem(label = TopTab.SETTINGS.label, icon = Icons.Outlined.Settings),
-        )
-    }
 
     var inspectedPackage by remember { mutableStateOf<String?>(null) }
     var showBatchSheet by remember { mutableStateOf(false) }
@@ -324,109 +300,88 @@ private fun GreenifyReaShell(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
     ) { innerPadding ->
+        val contentModifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding() * 0f)
         Box(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .recordLayerBackdrop(screenBackdrop)
-                    .background(MaterialTheme.colorScheme.background),
-            ) {
-                val contentModifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding() * 0f)
-                HorizontalPager(
-                    state = pagerState,
-                    beyondViewportPageCount = 1,
-                    userScrollEnabled = false,
-                    modifier = Modifier.fillMaxSize(),
-                ) { page ->
-                    when (TopTab.entries[page]) {
-                        TopTab.HOME -> HibernationScreen(
-                            state = state,
-                            onRefresh = { userTriggered -> viewModel.refreshAll(userTriggered = userTriggered) },
-                            onQueryChange = viewModel::updateHomeQuery,
-                            onToggleFilter = viewModel::toggleFilter,
-                            onEnterBatchMode = viewModel::enterBatchMode,
-                            onExitBatchMode = viewModel::exitBatchMode,
-                            onToggleBatchSelection = viewModel::toggleBatchSelection,
-                            onToggleSelectAllFiltered = viewModel::toggleSelectAllFiltered,
-                            onHibernatePackages = viewModel::hibernatePackages,
-                            onInspectPackage = { pkg -> inspectedPackage = pkg },
-                            onOpenBatchSheet = { showBatchSheet = true },
-                            onRequestShizuku = viewModel::requestShizukuPermission,
-                            onOpenShizukuApp = onOpenShizukuApp,
-                            onOpenSettings = { currentTab = TopTab.SETTINGS },
-                            onBottomBarCollapsedChange = { isBottomBarCollapsed = it },
-                            onEmitMessage = viewModel::emitMessage,
-                            modifier = contentModifier,
-                        )
-
-                        TopTab.SETTINGS -> SettingsScreen(
-                            state = state,
-                            logs = logs,
-                            onOpenLogsSheet = { showLogsSheet = true },
-                            onSelectWorkingMode = viewModel::setWorkingMode,
-                            onShallowChange = viewModel::setShallowHibernation,
-                            onTargetBucketChange = viewModel::setDefaultTargetBucket,
-                            onExcludeRecentsChange = viewModel::setExcludeRecentsApps,
-                            onProtectAudioChange = viewModel::setProtectActiveAudioApps,
-                            onFinerMediaChange = viewModel::setFinerMediaPlaybackDetection,
-                            onExcludeForegroundChange = viewModel::setExcludeForegroundApp,
-                            onIgnoreBackgroundFreeChange = viewModel::setIgnoreBackgroundFree,
-                            onIncludeSystemAppsChange = viewModel::setIncludeSystemApps,
-                            onWakeupTrackerChange = viewModel::setWakeupTrackerEnabled,
-                            onEnhancedWakeupSourcesChange = viewModel::setEnhancedWakeupSources,
-                            onAutoHibernationChange = viewModel::setAutoHibernation,
-                            onAutoIntervalChange = viewModel::setAutoHibernationInterval,
-                            onAutoScreenOffOnlyChange = viewModel::setAutoHibernationScreenOffOnly,
-                            onAutoHibernateAllUserAppsChange = viewModel::setAutoHibernateAllUserApps,
-                            onAutoCloseSwipedRecentsChange = viewModel::setAutoCloseSwipedRecents,
-                            onAutoCloseSwipedOnlyMarkedChange = viewModel::setAutoCloseSwipedOnlyMarked,
-                            onQuickActionNotifChange = viewModel::setQuickActionNotificationEnabled,
-                            onGeekExtrasChange = viewModel::setGeekExtrasEnabled,
-                            onSelectThemeMode = viewModel::setThemeMode,
-                            onDynamicColorChange = viewModel::setDynamicColor,
-                            onMenuBarTintChange = viewModel::setMenuBarTint,
-                            onForceMaxRefreshRateChange = viewModel::setForceMaxRefreshRate,
-                            onLiquidGlassBottomBarChange = viewModel::setLiquidGlassBottomBar,
-                            onRequestShizuku = viewModel::requestShizukuPermission,
-                            onOpenShizukuApp = onOpenShizukuApp,
-                            onRequestRoot = viewModel::requestRootPermission,
-                            onOpenUsageAccessSettings = onOpenUsageAccess,
-                            onRequestNotifications = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                            },
-                            onExportJson = { exportLauncher.launch("greenify-rea-backup.json") },
-                            onImportJson = { importLauncher.launch(arrayOf("application/json", "*/*")) },
-                            onBottomBarCollapsedChange = { isBottomBarCollapsed = it },
-                            modifier = contentModifier,
-                        )
-                    }
-                }
-            }
-
-            // Progressive Acrylic blur below the status bar so scrolling content blurs away cleanly
-            ProgressiveAcrylicStatusBar(
-                backdrop = screenBackdrop,
-                isDark = darkTheme,
-                enableBlur = state.settings.liquidGlassBottomBar,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
-
-            // Liquid Glass floating bottom bar with AGSL lens refraction, chromatic dispersion & damped drag
-            LiquidBottomTabs(
-                selectedIndex = currentTab.ordinal,
-                onSelectIndex = { currentTab = TopTab.entries[it] },
-                backdrop = screenBackdrop,
-                tabs = liquidTabs,
-                isDark = darkTheme,
-                enableBlur = state.settings.liquidGlassBottomBar,
-                menuBarTint = state.settings.menuBarTint,
-                collapsed = isBottomBarCollapsed,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 12.dp),
+            DroidSpacesShell(
+                state = state,
+                logs = logs,
+                darkTheme = darkTheme,
+                useDroidSpacesBar = state.settings.droidSpacesUi,
+                isSheetOpen = inspectedPackage != null || showBatchSheet || showLogsSheet,
+                onRefresh = { userTriggered -> viewModel.refreshAll(userTriggered = userTriggered) },
+                onRefreshAwakeIndicators = viewModel::refreshAwakeIndicators,
+                onQueryChange = viewModel::updateHomeQuery,
+                onToggleFilter = viewModel::toggleFilter,
+                onSelectSortOrder = viewModel::setSortOrder,
+                onEnterBatchMode = viewModel::enterBatchMode,
+                onExitBatchMode = viewModel::exitBatchMode,
+                onToggleBatchSelection = viewModel::toggleBatchSelection,
+                onToggleSelectAllFiltered = viewModel::toggleSelectAllFiltered,
+                onHibernatePackages = viewModel::hibernatePackages,
+                onInspectPackage = { pkg -> inspectedPackage = pkg },
+                onOpenBatchSheet = { showBatchSheet = true },
+                onRequestShizuku = viewModel::requestShizukuPermission,
+                onOpenShizukuApp = onOpenShizukuApp,
+                onOpenLogsSheet = { showLogsSheet = true },
+                onHardenedNapChange = viewModel::setHardenedNapEnabled,
+                onPlayStorePresetChange = viewModel::setPlayStoreFreezePreset,
+                onWakePlayStore = viewModel::wakeAndLaunchPlayStore,
+                onOnePlusCameraPresetChange = viewModel::setOnePlusCameraPreset,
+                onEmitMessage = viewModel::emitMessage,
+                settingsContent = { topPad, bottomPad ->
+                    SettingsScreen(
+                        state = state,
+                        logs = logs,
+                        onOpenLogsSheet = { showLogsSheet = true },
+                        onSelectWorkingMode = viewModel::setWorkingMode,
+                        onShallowChange = viewModel::setShallowHibernation,
+                        onHardenedNapChange = viewModel::setHardenedNapEnabled,
+                        onPlayStorePresetChange = viewModel::setPlayStoreFreezePreset,
+                        onWakePlayStore = viewModel::wakeAndLaunchPlayStore,
+                        onOnePlusCameraPresetChange = viewModel::setOnePlusCameraPreset,
+                        onTargetBucketChange = viewModel::setDefaultTargetBucket,
+                        onExcludeRecentsChange = viewModel::setExcludeRecentsApps,
+                        onProtectAudioChange = viewModel::setProtectActiveAudioApps,
+                        onFinerMediaChange = viewModel::setFinerMediaPlaybackDetection,
+                        onExcludeForegroundChange = viewModel::setExcludeForegroundApp,
+                        onIgnoreBackgroundFreeChange = viewModel::setIgnoreBackgroundFree,
+                        onIncludeSystemAppsChange = viewModel::setIncludeSystemApps,
+                        onWakeupTrackerChange = viewModel::setWakeupTrackerEnabled,
+                        onEnhancedWakeupSourcesChange = viewModel::setEnhancedWakeupSources,
+                        onAutoHibernationChange = viewModel::setAutoHibernation,
+                        onAutoIntervalChange = viewModel::setAutoHibernationInterval,
+                        onAutoScreenOffOnlyChange = viewModel::setAutoHibernationScreenOffOnly,
+                        onAutoHibernateAllUserAppsChange = viewModel::setAutoHibernateAllUserApps,
+                        onAutoCloseSwipedRecentsChange = viewModel::setAutoCloseSwipedRecents,
+                        onAutoCloseSwipedOnlyMarkedChange = viewModel::setAutoCloseSwipedOnlyMarked,
+                        onQuickActionNotifChange = viewModel::setQuickActionNotificationEnabled,
+                        onGeekExtrasChange = viewModel::setGeekExtrasEnabled,
+                        onSelectThemeMode = viewModel::setThemeMode,
+                        onDynamicColorChange = viewModel::setDynamicColor,
+                        onMenuBarTintChange = viewModel::setMenuBarTint,
+                        onDroidSpacesUiChange = viewModel::setDroidSpacesUi,
+                        onForceMaxRefreshRateChange = viewModel::setForceMaxRefreshRate,
+                        onDisableScrollBounceChange = viewModel::setDisableScrollBounce,
+                        onLiquidGlassBottomBarChange = viewModel::setLiquidGlassBottomBar,
+                        onRequestShizuku = viewModel::requestShizukuPermission,
+                        onOpenShizukuApp = onOpenShizukuApp,
+                        onRequestRoot = viewModel::requestRootPermission,
+                        onOpenUsageAccessSettings = onOpenUsageAccess,
+                        onRequestNotifications = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        },
+                        onExportJson = { exportLauncher.launch("greenify-rea-backup.json") },
+                        onImportJson = { importLauncher.launch(arrayOf("application/json", "*/*")) },
+                        onBottomBarCollapsedChange = {},
+                        topContentPadding = topPad,
+                        bottomContentPadding = bottomPad,
+                        showTitleHeader = false,
+                        modifier = contentModifier,
+                    )
+                },
+                modifier = Modifier.fillMaxSize(),
             )
 
             // In-window flowy bottom sheets running at native refresh rate with transparent nav bar
@@ -445,6 +400,12 @@ private fun GreenifyReaShell(
                     isLoadingDetails = appDetails.isLoading,
                     hasPrivilegedBackend = hasPrivilegedBackend,
                     geekExtrasEnabled = state.settings.geekExtrasEnabled,
+                    playStorePresetEnabled = state.settings.playStoreFreezePreset,
+                    onePlusCameraPresetEnabled = state.settings.onePlusCameraPreset,
+                    onTogglePlayStorePreset = viewModel::setPlayStoreFreezePreset,
+                    onWakePlayStore = viewModel::wakeAndLaunchPlayStore,
+                    onToggleOnePlusCameraPreset = viewModel::setOnePlusCameraPreset,
+                    onResetPolicy = { viewModel.resetAppPolicy(currentApp.packageName) },
                     onHibernate = { ignoreProtection ->
                         viewModel.hibernatePackages(listOf(currentApp.packageName), ignoreProtection)
                         inspectedPackage = null
@@ -507,8 +468,39 @@ private fun GreenifyReaShell(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 86.dp),
-            )
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(bottom = 80.dp),
+            ) { data ->
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                    ),
+                    shadowElevation = 6.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                        Text(
+                            text = data.visuals.message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
         }
     }
 }

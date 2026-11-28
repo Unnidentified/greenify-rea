@@ -1,6 +1,8 @@
 package com.greenify.reborn.engine
 
 import com.greenify.reborn.model.AppOpRestriction
+import com.greenify.reborn.model.DevicePresets
+import com.greenify.reborn.model.HardenedNapMode
 import com.greenify.reborn.model.HibernationStrategy
 import com.greenify.reborn.model.PerAppPolicy
 import com.greenify.reborn.model.RecentsProtection
@@ -32,6 +34,7 @@ object ShellCommandBuilder {
 
     private val RECENTS_TASK_AFFINITY_REGEX = Regex("""Task\{[^}]*type=standard[^}]*\sA=\d+:([a-zA-Z0-9_.]+)""")
     private val RECENTS_REAL_ACTIVITY_REGEX = Regex("""realActivity=\{([a-zA-Z0-9_.]+)/""")
+    private val RECENTS_BASE_ACTIVITY_REGEX = Regex("""baseActivity=\{([a-zA-Z0-9_.]+)/""")
     private val RECENTS_BASE_CMP_REGEX = Regex("""cmp=([a-zA-Z0-9_.]+)/""")
     private val MEDIA_PACKAGE_REGEX = Regex("""package=([a-zA-Z0-9_.]+)""")
     private val MEDIA_STATE_REGEX = Regex("""state=PlaybackState\s*\{state=(\d+)""")
@@ -112,34 +115,107 @@ object ShellCommandBuilder {
         userId = userId,
     )
 
+    val HARDENED_NAP_APPOPS: List<String> = listOf(
+        "RUN_ANY_IN_BACKGROUND",
+        "RUN_IN_BACKGROUND",
+        "START_FOREGROUND",
+        "RUN_USER_INITIATED_JOBS",
+        "SYSTEM_EXEMPT_FROM_POWER_RESTRICTIONS",
+    )
+
+    val OPLUS_CAMERA_PRESET_APPOPS: List<String> = listOf(
+        "WAKE_LOCK",
+        "RUN_ANY_IN_BACKGROUND",
+        "RUN_IN_BACKGROUND",
+        "START_FOREGROUND",
+        "RUN_USER_INITIATED_JOBS",
+    )
+
     fun buildHibernationCommands(
         packages: Iterable<String>,
         globalShallowMode: Boolean,
         targetBucket: StandbyBucket,
         perAppPolicies: Map<String, PerAppPolicy>,
         userId: Int = 0,
+        globalHardenedNap: Boolean = false,
+        playStoreFreezePreset: Boolean = false,
     ): List<String> {
         val sanitized = sanitizePackages(packages)
         if (sanitized.isEmpty()) return emptyList()
         val bucketArg = targetBucket.shellArg ?: "restricted"
 
         return sanitized.flatMap { pkg ->
-            val strategy = perAppPolicies[pkg]?.strategy ?: HibernationStrategy.GLOBAL_DEFAULT
-            val useShallow = when (strategy) {
-                HibernationStrategy.GLOBAL_DEFAULT -> globalShallowMode
-                HibernationStrategy.DEEP_FORCE_STOP -> false
-                HibernationStrategy.SHALLOW_STANDBY -> true
-                HibernationStrategy.EXEMPT -> return@flatMap emptyList()
+            val policy = perAppPolicies[pkg] ?: PerAppPolicy()
+            val strategy = policy.strategy
+            if (strategy == HibernationStrategy.EXEMPT) return@flatMap emptyList()
+
+            if (playStoreFreezePreset && pkg == DevicePresets.PLAY_STORE_PACKAGE) {
+                return@flatMap buildPlayStorePresetCommands(freeze = true, userId = userId)
             }
-            if (useShallow) {
-                listOf("am set-standby-bucket --user $userId $pkg $bucketArg")
-            } else {
-                listOf(
-                    "am force-stop --user $userId $pkg",
-                    "am set-standby-bucket --user $userId $pkg $bucketArg",
-                )
+
+            val useHardened = when (policy.hardenedNap) {
+                HardenedNapMode.ENABLED -> true
+                HardenedNapMode.DISABLED -> false
+                HardenedNapMode.INHERIT -> globalHardenedNap
             }
+
+            val cmds = mutableListOf<String>()
+            when (strategy) {
+                HibernationStrategy.SHALLOW_STANDBY -> {
+                    cmds += "am set-standby-bucket --user $userId $pkg $bucketArg"
+                }
+                HibernationStrategy.DEEP_FREEZE -> {
+                    cmds += "am force-stop --user $userId $pkg"
+                    cmds += "cmd app_hibernation set-state --user $userId $pkg true"
+                    cmds += "am set-standby-bucket --user $userId $pkg $bucketArg"
+                }
+                HibernationStrategy.DEEP_FORCE_STOP -> {
+                    cmds += "am force-stop --user $userId $pkg"
+                    cmds += "cmd activity make-uid-idle --user $userId $pkg"
+                    cmds += "am set-standby-bucket --user $userId $pkg $bucketArg"
+                }
+                HibernationStrategy.GLOBAL_DEFAULT -> {
+                    if (globalShallowMode) {
+                        cmds += "am set-standby-bucket --user $userId $pkg $bucketArg"
+                    } else {
+                        cmds += "am force-stop --user $userId $pkg"
+                        cmds += "cmd activity make-uid-idle --user $userId $pkg"
+                        cmds += "am set-standby-bucket --user $userId $pkg $bucketArg"
+                    }
+                }
+                HibernationStrategy.EXEMPT -> Unit
+            }
+            if (useHardened && strategy != HibernationStrategy.SHALLOW_STANDBY) {
+                HARDENED_NAP_APPOPS.forEach { op ->
+                    cmds += "cmd appops set --user $userId $pkg $op ignore"
+                }
+            }
+            cmds
         }
+    }
+
+    fun buildPlayStorePresetCommands(freeze: Boolean, userId: Int = 0): List<String> {
+        val pkg = DevicePresets.PLAY_STORE_PACKAGE
+        return if (freeze) {
+            listOf(
+                "am force-stop --user $userId $pkg",
+                "pm disable-user --user $userId $pkg",
+            )
+        } else {
+            listOf("pm enable --user $userId $pkg")
+        }
+    }
+
+    fun buildOnePlusCameraPresetCommands(enable: Boolean, userId: Int = 0): List<String> {
+        val pkg = DevicePresets.OPLUS_CAMERA_PACKAGE
+        val mode = if (enable) "ignore" else "default"
+        val cmds = OPLUS_CAMERA_PRESET_APPOPS.map { op ->
+            "cmd appops set --user $userId $pkg $op $mode"
+        }.toMutableList()
+        if (enable) {
+            cmds += "am force-stop --user $userId $pkg"
+        }
+        return cmds
     }
 
     fun buildStandbyBucketCommands(
@@ -183,28 +259,116 @@ object ShellCommandBuilder {
 
     fun parseRecentsPackages(dumpsysRecentsOutput: String): Set<String> {
         if (dumpsysRecentsOutput.isBlank()) return emptySet()
+
+        // Prefer Android's authoritative "Visible recent tasks" section, which excludes
+        // stale persisted tasks (Activities=[], mHasBeenVisible=false), mHiddenTasks,
+        // and excluded system/trampoline tasks.
+        val visibleHeaderIdx = dumpsysRecentsOutput.indexOf("Visible recent tasks")
+        if (visibleHeaderIdx >= 0) {
+            return parseVisibleRecentTasks(dumpsysRecentsOutput.substring(visibleHeaderIdx))
+        }
+
+        // Fallback for minimal dumps or older formats without "Visible recent tasks"
         val result = linkedSetOf<String>()
+        var currentPkg: String? = null
         var insideStandardTask = false
+        var hasEmptyActivities = false
+        var hasBeenVisibleFalse = false
+        var forceExcluded = false
+
+        fun flushFallbackTask() {
+            val pkg = currentPkg
+            if (insideStandardTask &&
+                pkg != null &&
+                SAFE_PACKAGE_REGEX.matches(pkg) &&
+                !hasEmptyActivities &&
+                !hasBeenVisibleFalse &&
+                !forceExcluded
+            ) {
+                result += pkg
+            }
+            currentPkg = null
+            insideStandardTask = false
+            hasEmptyActivities = false
+            hasBeenVisibleFalse = false
+            forceExcluded = false
+        }
+
         for (line in dumpsysRecentsOutput.lineSequence()) {
             val trimmed = line.trim()
             if (trimmed.startsWith("* Recent #")) {
+                flushFallbackTask()
                 insideStandardTask = trimmed.contains("type=standard") && !trimmed.contains("type=home")
-                val match = RECENTS_TASK_AFFINITY_REGEX.find(trimmed)
-                val pkg = match?.groupValues?.getOrNull(1)
-                if (pkg != null && SAFE_PACKAGE_REGEX.matches(pkg)) {
-                    result += pkg
-                }
+                currentPkg = RECENTS_TASK_AFFINITY_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
                 continue
             }
-            if (insideStandardTask) {
-                RECENTS_REAL_ACTIVITY_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { pkg ->
-                    if (SAFE_PACKAGE_REGEX.matches(pkg)) result += pkg
-                }
+            if (!insideStandardTask) continue
+            if (trimmed == "Activities=[]") hasEmptyActivities = true
+            if (trimmed.contains("mHasBeenVisible=false")) hasBeenVisibleFalse = true
+            if (trimmed.contains("isForceExcludedFromRecents=true") || trimmed.contains("isForceHidden=true")) {
+                forceExcluded = true
+            }
+            RECENTS_REAL_ACTIVITY_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { pkg ->
+                if (SAFE_PACKAGE_REGEX.matches(pkg)) currentPkg = pkg
+            }
+            if (currentPkg == null) {
                 RECENTS_BASE_CMP_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { pkg ->
-                    if (SAFE_PACKAGE_REGEX.matches(pkg)) result += pkg
+                    if (SAFE_PACKAGE_REGEX.matches(pkg)) currentPkg = pkg
                 }
             }
         }
+        flushFallbackTask()
+        return result - PROTECTED_PACKAGES
+    }
+
+    private fun parseVisibleRecentTasks(section: String): Set<String> {
+        val result = linkedSetOf<String>()
+        var inEntry = false
+        var hasTask = true
+        var isExcluded = false
+        var isStandard = true
+        var entryPkg: String? = null
+
+        fun flushEntry() {
+            val pkg = entryPkg
+            if (inEntry && hasTask && !isExcluded && isStandard && pkg != null && SAFE_PACKAGE_REGEX.matches(pkg)) {
+                result += pkg
+            }
+            inEntry = false
+            hasTask = true
+            isExcluded = false
+            isStandard = true
+            entryPkg = null
+        }
+
+        for (line in section.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.startsWith("* RecentTaskInfo #")) {
+                flushEntry()
+                inEntry = true
+                continue
+            }
+            if (!inEntry) continue
+            if (trimmed.contains("hasTask=false")) hasTask = false
+            if (trimmed.contains("isExcluded=true")) isExcluded = true
+            if (trimmed.contains("activityType=") && !trimmed.contains("activityType=standard")) {
+                isStandard = false
+            }
+            RECENTS_REAL_ACTIVITY_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { pkg ->
+                if (SAFE_PACKAGE_REGEX.matches(pkg)) entryPkg = pkg
+            }
+            if (entryPkg == null) {
+                RECENTS_BASE_ACTIVITY_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { pkg ->
+                    if (SAFE_PACKAGE_REGEX.matches(pkg)) entryPkg = pkg
+                }
+            }
+            if (entryPkg == null) {
+                RECENTS_BASE_CMP_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { pkg ->
+                    if (SAFE_PACKAGE_REGEX.matches(pkg)) entryPkg = pkg
+                }
+            }
+        }
+        flushEntry()
         return result - PROTECTED_PACKAGES
     }
 

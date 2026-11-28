@@ -99,6 +99,29 @@ private val MiuixSageLightColors = MiuixLightColors.copy(
     outlineVariant = Color(0xFFD6E5DB),
 )
 
+private val MiuixForestMutedColors = MiuixDarkColors.copy(
+    primary = Color(0xFF74B892),
+    onPrimary = Color(0xFF082918),
+    primaryContainer = Color(0xFF1B3A2A),
+    onPrimaryContainer = Color(0xFFD2EFE0),
+    secondary = Color(0xFF9AB3A4),
+    secondaryContainer = Color(0xFF212E27),
+    onSecondaryContainer = Color(0xFFD2E2D8),
+    background = Color(0xFF090D0B),
+    surface = Color(0xFF090D0B),
+    onBackground = Color(0xFFEDF2EF),
+    onSurface = Color(0xFFEDF2EF),
+    surfaceContainerLowest = Color(0xFF0E1310),
+    surfaceContainerLow = Color(0xFF141B17),
+    surfaceContainer = Color(0xFF141B17),
+    surfaceContainerHigh = Color(0xFF1D2621),
+    surfaceContainerHighest = Color(0xFF27332C),
+    surfaceVariant = Color(0xFF1D2621),
+    onSurfaceVariant = Color(0xFF8C9B92),
+    outline = Color(0xFF2A3630),
+    outlineVariant = Color(0xFF1F2A24),
+)
+
 private val MiuixForestDarkColors = MiuixDarkColors.copy(
     background = Color(0xFF07100B),
     surface = Color(0xFF07100B),
@@ -220,6 +243,7 @@ fun GreenifyRebornTheme(
         ThemeMode.LIGHT -> MiuixLightColors
         ThemeMode.DARK -> MiuixDarkColors
         ThemeMode.SAGE_LIGHT -> MiuixSageLightColors
+        ThemeMode.FOREST_MUTED -> MiuixForestMutedColors
         ThemeMode.FOREST_DARK -> MiuixForestDarkColors
         ThemeMode.MIST_LIGHT -> MiuixMistLightColors
         ThemeMode.MIDNIGHT_DARK -> MiuixMidnightDarkColors

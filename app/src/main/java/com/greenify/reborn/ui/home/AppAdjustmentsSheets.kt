@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import com.greenify.reborn.model.AppComponentInfo
 import com.greenify.reborn.model.AppEntry
 import com.greenify.reborn.model.AppOpRestriction
+import com.greenify.reborn.model.DevicePresets
+import com.greenify.reborn.model.HardenedNapMode
 import com.greenify.reborn.model.HibernationStrategy
 import com.greenify.reborn.model.PerAppPolicy
 import com.greenify.reborn.model.RecentsProtection
@@ -78,7 +80,7 @@ private enum class SingleAppTab(val label: String) {
     WAKE_LOGS("Wake Logs"),
 }
 
-private enum class BatchTab(val label: String) {
+internal enum class BatchTab(val label: String) {
     ADJUSTMENTS("Adjustments"),
     CUTOFFS("Wake Cut-offs"),
     WAKE_LOGS("Wake Logs"),
@@ -93,6 +95,12 @@ fun AppDetailSheet(
     isLoadingDetails: Boolean,
     hasPrivilegedBackend: Boolean,
     geekExtrasEnabled: Boolean,
+    playStorePresetEnabled: Boolean = false,
+    onePlusCameraPresetEnabled: Boolean = false,
+    onTogglePlayStorePreset: (Boolean) -> Unit = {},
+    onWakePlayStore: () -> Unit = {},
+    onToggleOnePlusCameraPreset: (Boolean) -> Unit = {},
+    onResetPolicy: () -> Unit = {},
     onHibernate: (ignoreProtection: Boolean) -> Unit,
     onUpdatePolicy: ((PerAppPolicy) -> PerAppPolicy) -> Unit,
     onSetStandbyBucket: (StandbyBucket) -> Unit,
@@ -186,6 +194,77 @@ fun AppDetailSheet(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    // Specialized Device Preset Card for Play Store or OnePlus Camera
+                    if (app.packageName == DevicePresets.PLAY_STORE_PACKAGE) {
+                        SheetCard {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onTogglePlayStorePreset(!playStorePresetEnabled) },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "Recommended: Play Store Hard Freeze",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Disables com.android.vending on nap so GMS & JobScheduler cannot wake it",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                GreenifySwitch(
+                                    checked = playStorePresetEnabled,
+                                    onCheckedChange = onTogglePlayStorePreset,
+                                )
+                            }
+                            if (playStorePresetEnabled) {
+                                InsetLine()
+                                FilledTonalButton(
+                                    onClick = onWakePlayStore,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Enable & Open Play Store")
+                                }
+                            }
+                        }
+                    } else if (app.packageName == DevicePresets.OPLUS_CAMERA_PACKAGE) {
+                        SheetCard {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggleOnePlusCameraPreset(!onePlusCameraPresetEnabled) },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        text = "Recommended: OnePlus Camera Preset",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Permanent background AppOps + stops ApsService with 4s HDR/Night grace",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                GreenifySwitch(
+                                    checked = onePlusCameraPresetEnabled,
+                                    onCheckedChange = onToggleOnePlusCameraPreset,
+                                )
+                            }
+                        }
+                    }
+
                     // Status & runtime protection summary
                     SheetCard {
                         DiagnosticLine("Runtime State", if (app.isStopped) "Napping (stopped)" else "Awake (running)")
@@ -252,6 +331,56 @@ fun AppDetailSheet(
                                     onUpdatePolicy { it.copy(includeInScheduledNaps = checked) }
                                 },
                             )
+                        }
+
+                        InsetLine()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onUpdatePolicy { it.copy(trackWakeups = !it.trackWakeups) }
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = "Track Wake-ups",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "Record and show \"Woke up ...\" counts on this app's card",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            GreenifySwitch(
+                                checked = app.policy.trackWakeups,
+                                onCheckedChange = { checked ->
+                                    onUpdatePolicy { it.copy(trackWakeups = checked) }
+                                },
+                            )
+                        }
+
+                        InsetLine()
+                        Text(
+                            text = "Hardened Nap (One-Shot)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HardenedNapMode.entries.forEach { mode ->
+                                ChoiceChip(
+                                    label = mode.displayName,
+                                    selected = app.policy.hardenedNap == mode,
+                                    onClick = { onUpdatePolicy { it.copy(hardenedNap = mode) } },
+                                )
+                            }
                         }
 
                         InsetLine()
@@ -331,6 +460,18 @@ fun AppDetailSheet(
                                     selected = app.standbyBucket == bucket,
                                     onClick = { onSetStandbyBucket(bucket) },
                                 )
+                            }
+                        }
+
+                        if (!app.policy.isDefault) {
+                            InsetLine()
+                            TextButton(
+                                onClick = onResetPolicy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Outlined.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Reset app rules to defaults")
                             }
                         }
                     }
@@ -680,416 +821,8 @@ fun AppDetailSheet(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BatchAdjustmentsSheet(
-    selectedApps: List<AppEntry>,
-    hasPrivilegedBackend: Boolean,
-    onHibernateSelected: (ignoreProtection: Boolean) -> Unit,
-    onUpdateBatchPolicy: ((PerAppPolicy) -> PerAppPolicy) -> Unit,
-    onSetBatchStandbyBucket: (StandbyBucket) -> Unit,
-    onSetBatchAppOp: (AppOpRestriction, Boolean) -> Unit,
-    onBatchCutOffCategories: (Set<WakeupCategory>, Boolean) -> Unit,
-    onEmitMessage: (String) -> Unit,
-) {
-    var currentTab by remember { mutableStateOf(BatchTab.ADJUSTMENTS) }
-    val clipboard = LocalClipboardManager.current
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(
-            text = "Batch Adjustments (${selectedApps.size} apps)",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 20.dp),
-        )
-        Text(
-            text = selectedApps.take(4).joinToString(", ") { it.label } +
-                if (selectedApps.size > 4) " +${selectedApps.size - 4} more" else "",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 20.dp),
-        )
-
-        val tabScrollState = rememberScrollState()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fadingHorizontalEdges(tabScrollState, fadeWidth = 24.dp)
-                .horizontalScroll(tabScrollState),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Spacer(Modifier.width(12.dp))
-            BatchTab.entries.forEach { tab ->
-                SheetTabPill(
-                    label = tab.label,
-                    selected = currentTab == tab,
-                    onClick = { currentTab = tab },
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f, fill = false)
-                .padding(horizontal = 20.dp),
-        ) {
-        when (currentTab) {
-            BatchTab.ADJUSTMENTS -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Button(
-                        onClick = { onHibernateSelected(false) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                    ) {
-                        Icon(Icons.Outlined.Bedtime, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Hibernate ${selectedApps.size} Selected")
-                    }
-
-                    SheetCard {
-                        Text(
-                            text = "Scheduled Naps Membership",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilledTonalButton(
-                                onClick = { onUpdateBatchPolicy { it.copy(includeInScheduledNaps = true) } },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text("Include All")
-                            }
-                            OutlinedButton(
-                                onClick = { onUpdateBatchPolicy { it.copy(includeInScheduledNaps = false) } },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text("Exclude All")
-                            }
-                        }
-
-                        InsetLine()
-                        Text(
-                            text = "Batch Hibernation Strategy",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            HibernationStrategy.entries.forEach { strategy ->
-                                ChoiceChip(
-                                    label = strategy.displayName,
-                                    selected = false,
-                                    onClick = { onUpdateBatchPolicy { it.copy(strategy = strategy) } },
-                                )
-                            }
-                        }
-
-                        InsetLine()
-                        Text(
-                            text = "Batch Recents & Audio Protection",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            RecentsProtection.entries.forEach { mode ->
-                                ChoiceChip(
-                                    label = mode.displayName,
-                                    selected = false,
-                                    onClick = { onUpdateBatchPolicy { it.copy(recentsProtection = mode) } },
-                                )
-                            }
-                        }
-
-                        InsetLine()
-                        Text(
-                            text = "Batch Auto-Close on Recents Swipe",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            SwipeCloseMode.entries.forEach { mode ->
-                                ChoiceChip(
-                                    label = mode.displayName,
-                                    selected = false,
-                                    onClick = { onUpdateBatchPolicy { it.copy(autoCloseOnSwipe = mode) } },
-                                )
-                            }
-                        }
-
-                        InsetLine()
-                        Text(
-                            text = "Apply Standby Bucket to Selected",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            StandbyBucket.assignableBuckets.forEach { bucket ->
-                                ChoiceChip(
-                                    label = bucket.label,
-                                    selected = false,
-                                    onClick = { onSetBatchStandbyBucket(bucket) },
-                                )
-                            }
-                        }
-                    }
-
-                    SheetCard {
-                        Text(
-                            text = "Batch AppOps Cut-offs",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        AppOpRestriction.entries.forEachIndexed { idx, op ->
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = op.label,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    FilledTonalButton(
-                                        onClick = { onSetBatchAppOp(op, true) },
-                                        enabled = hasPrivilegedBackend,
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(12.dp),
-                                    ) {
-                                        Text("Block All")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { onSetBatchAppOp(op, false) },
-                                        enabled = hasPrivilegedBackend,
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(12.dp),
-                                    ) {
-                                        Text("Allow All")
-                                    }
-                                }
-                            }
-                            if (idx < AppOpRestriction.entries.lastIndex) InsetLine()
-                        }
-                    }
-                    Spacer(Modifier.height(14.dp).navigationBarsPadding())
-                }
-            }
-
-            BatchTab.CUTOFFS -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (!hasPrivilegedBackend) {
-                        Text(
-                            text = "Shizuku or Root access is required to cut off wake-up services across selected apps.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    SheetCard {
-                        Text(
-                            text = "Cut Off Wake-up Services by Category",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        WakeupCategory.entries.forEachIndexed { idx, category ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = category.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    FilledTonalButton(
-                                        onClick = { onBatchCutOffCategories(setOf(category), false) },
-                                        enabled = hasPrivilegedBackend,
-                                        shape = RoundedCornerShape(10.dp),
-                                    ) {
-                                        Text("Cut off")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { onBatchCutOffCategories(setOf(category), true) },
-                                        enabled = hasPrivilegedBackend,
-                                        shape = RoundedCornerShape(10.dp),
-                                    ) {
-                                        Text("Restore")
-                                    }
-                                }
-                            }
-                            if (idx < WakeupCategory.entries.lastIndex) InsetLine()
-                        }
-                        InsetLine()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Button(
-                                onClick = {
-                                    onBatchCutOffCategories(
-                                        setOf(
-                                            WakeupCategory.BOOT,
-                                            WakeupCategory.PUSH_SYNC,
-                                            WakeupCategory.ALARM_JOB,
-                                            WakeupCategory.CONNECTIVITY,
-                                        ),
-                                        false,
-                                    )
-                                },
-                                enabled = hasPrivilegedBackend,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text("Cut All Wake-ups")
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    onBatchCutOffCategories(WakeupCategory.entries.toSet(), true)
-                                },
-                                enabled = hasPrivilegedBackend,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text("Restore All")
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(14.dp).navigationBarsPadding())
-                }
-            }
-
-            BatchTab.WAKE_LOGS -> {
-                val formatter = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()) }
-                val combined = remember(selectedApps) {
-                    selectedApps.flatMap { app ->
-                        app.wakeupSummary.recentEvents.map { ev -> Triple(app, ev.timestampMillis, ev.cause) }
-                    }.sortedByDescending { it.second }
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "${combined.size} wake event(s) across selection",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        TextButton(
-                            onClick = {
-                                val text = combined.joinToString("\n") { (app, ts, cause) ->
-                                    "[${formatter.format(Date(ts))}] ${app.label} (${app.packageName}): $cause"
-                                }.ifBlank { "No wake-up events recorded for selected apps." }
-                                clipboard.setText(AnnotatedString(text))
-                                onEmitMessage("Copied batch wake logs.")
-                            },
-                        ) {
-                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Copy Logs")
-                        }
-                    }
-
-                    if (combined.isEmpty()) {
-                        SheetCard {
-                            Text(
-                                text = "No wake-up events recorded for the selected apps yet.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(combined) { (app, ts, cause) ->
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                ) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Text(
-                                            text = "${app.label} • $cause",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                        Text(
-                                            text = "${formatter.format(Date(ts))} (${DateUtils.getRelativeTimeSpanString(ts)})",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
-                            item {
-                                Spacer(Modifier.height(14.dp).navigationBarsPadding())
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        }
-    }
-}
-
-@Composable
-private fun SheetTabPill(
+internal fun SheetTabPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -1122,7 +855,7 @@ private fun SheetTabPill(
 }
 
 @Composable
-private fun ChoiceChip(
+internal fun ChoiceChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -1154,7 +887,7 @@ private fun ChoiceChip(
 }
 
 @Composable
-private fun SheetCard(content: @Composable () -> Unit) {
+internal fun SheetCard(content: @Composable () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1168,12 +901,12 @@ private fun SheetCard(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun InsetLine() {
+internal fun InsetLine() {
     HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable
-private fun DiagnosticLine(label: String, value: String) {
+internal fun DiagnosticLine(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,

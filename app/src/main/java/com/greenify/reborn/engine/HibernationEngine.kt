@@ -20,7 +20,12 @@ import com.greenify.reborn.model.LiveRuntimeSignals
 import com.greenify.reborn.model.ResolvedBackend
 import com.greenify.reborn.model.StandbyBucket
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -83,6 +88,7 @@ class HibernationEngine(
     suspend fun hibernate(
         packages: List<String>,
         ignoreRecentsAndAudioProtection: Boolean = false,
+        preloadedSignals: LiveRuntimeSignals? = null,
     ): HibernationBatchResult = withContext(Dispatchers.IO) {
         val sanitized = ShellCommandBuilder.sanitizePackages(packages)
         if (sanitized.isEmpty()) {
@@ -101,7 +107,7 @@ class HibernationEngine(
             previousRootVerified = settings.rootVerifiedPreviously,
         )
 
-        val runtimeSignals = if (env.resolvedBackend != ResolvedBackend.NON_ROOT) {
+        val runtimeSignals = preloadedSignals ?: if (env.resolvedBackend != ResolvedBackend.NON_ROOT) {
             queryLiveRuntimeSignals(env.resolvedBackend)
         } else {
             LiveRuntimeSignals()
@@ -176,6 +182,8 @@ class HibernationEngine(
             targetBucket = settings.defaultTargetBucket,
             perAppPolicies = settings.perAppPolicies,
             userId = userId,
+            globalHardenedNap = settings.hardenedNapEnabled,
+            playStoreFreezePreset = settings.playStoreFreezePreset,
         )
 
         val execLines = executeRaw(env.resolvedBackend, commands)
@@ -202,7 +210,7 @@ class HibernationEngine(
                 ),
             )
             val skippedSuffix = if (skippedList.isNotEmpty()) {
-                " (${skippedList.size} active/recent skipped)"
+                " (${skippedList.size} skipped: in Recents / playing audio)"
             } else {
                 ""
             }
@@ -212,7 +220,7 @@ class HibernationEngine(
                 skippedProtected = skippedList,
                 failed = emptyList(),
                 backend = env.resolvedBackend,
-                message = "Put ${eligible.size} app(s) to sleep via ${env.resolvedBackend.displayName}$skippedSuffix.",
+                message = "Napped ${eligible.size} app(s) via ${env.resolvedBackend.displayName}$skippedSuffix.",
             )
         } else {
             logStore.error(
@@ -237,6 +245,24 @@ class HibernationEngine(
             val commands = ShellCommandBuilder.buildStandbyBucketCommands(packages, bucket, userId)
             runPrivilegedBatch(commands, "Set standby bucket '${bucket.label}' on ${packages.size} app(s)")
         }
+
+    suspend fun applyPlayStorePreset(freeze: Boolean): Result<Int> = withContext(Dispatchers.IO) {
+        val userId = Process.myUserHandle().hashCode()
+        val commands = ShellCommandBuilder.buildPlayStorePresetCommands(freeze = freeze, userId = userId)
+        val desc = if (freeze) "Froze Google Play Store (disable-user)" else "Unfroze Google Play Store"
+        runPrivilegedBatch(commands, desc)
+    }
+
+    suspend fun applyOnePlusCameraPreset(enable: Boolean): Result<Int> = withContext(Dispatchers.IO) {
+        val userId = Process.myUserHandle().hashCode()
+        val commands = ShellCommandBuilder.buildOnePlusCameraPresetCommands(enable = enable, userId = userId)
+        val desc = if (enable) {
+            "Applied OnePlus Camera nap preset (background appops + ApsService stop)"
+        } else {
+            "Restored OnePlus Camera default appops"
+        }
+        runPrivilegedBatch(commands, desc)
+    }
 
     suspend fun readAppOps(packageName: String): Map<AppOpRestriction, Boolean> =
         withContext(Dispatchers.IO) {
@@ -345,116 +371,225 @@ class HibernationEngine(
     private suspend fun executeViaShizuku(commands: List<String>): List<ShellExecLine> =
         shizukuMutex.withLock {
             if (commands.isEmpty()) return@withLock emptyList()
-            val args = Shizuku.UserServiceArgs(
-                ComponentName(context, ShizukuUserService::class.java),
-            )
-                .daemon(false)
-                .processNameSuffix("shell")
-                .debuggable(BuildConfig.DEBUG)
-                .version(BuildConfig.VERSION_CODE)
-
-            val binderDeferred = CompletableDeferred<IShellService?>()
-            val connection = object : ServiceConnection {
-                override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                    binderDeferred.complete(service?.let { IShellService.Stub.asInterface(it) })
-                }
-
-                override fun onServiceDisconnected(name: ComponentName?) {
-                    if (!binderDeferred.isCompleted) {
-                        binderDeferred.complete(null)
-                    }
-                }
+            shizukuIdleCloseJob?.cancel()
+            val service = obtainWarmShizukuService()
+            if (service == null) {
+                logStore.error("SHIZUKU", "Timed out binding ShizukuUserService.")
+                return@withLock commands.map { ShellExecLine(it, -1, "Timed out connecting to Shizuku service") }
             }
-
             try {
-                withContext(Dispatchers.Main) {
-                    Shizuku.bindUserService(args, connection)
-                }
-                val service = withTimeoutOrNull(4_500L) { binderDeferred.await() }
-                if (service == null) {
-                    logStore.error("SHIZUKU", "Timed out binding ShizukuUserService.")
-                    commands.map { ShellExecLine(it, -1, "Timed out connecting to Shizuku service") }
-                } else {
-                    val rawOutputs = service.runCommandsWithOutput(commands.toTypedArray())
-                    commands.mapIndexed { index, cmd ->
-                        val packed = rawOutputs.getOrNull(index) ?: "-1|No output"
-                        val sep = packed.indexOf('|')
-                        if (sep > 0) {
-                            val code = packed.substring(0, sep).toIntOrNull() ?: -1
-                            val text = packed.substring(sep + 1)
-                            ShellExecLine(cmd, code, text)
-                        } else {
-                            ShellExecLine(cmd, -1, packed)
-                        }
+                val rawOutputs = service.runCommandsWithOutput(commands.toTypedArray())
+                scheduleShizukuIdleClose()
+                commands.mapIndexed { index, cmd ->
+                    val packed = rawOutputs.getOrNull(index) ?: "-1|No output"
+                    val sep = packed.indexOf('|')
+                    if (sep > 0) {
+                        val code = packed.substring(0, sep).toIntOrNull() ?: -1
+                        val text = packed.substring(sep + 1)
+                        ShellExecLine(cmd, code, text)
+                    } else {
+                        ShellExecLine(cmd, -1, packed)
                     }
                 }
             } catch (t: Throwable) {
+                unbindShizukuLocked()
                 val msg = t.message ?: t::class.simpleName ?: "Unknown Shizuku error"
                 logStore.error("SHIZUKU", "Shizuku execution exception: $msg")
                 commands.map { ShellExecLine(it, -1, msg) }
-            } finally {
+            }
+        }
+
+    private suspend fun obtainWarmShizukuService(): IShellService? {
+        val existing = cachedShizukuService
+        if (existing != null && runCatching { existing.asBinder().pingBinder() }.getOrDefault(false)) {
+            return existing
+        }
+        unbindShizukuLocked()
+        val args = Shizuku.UserServiceArgs(
+            ComponentName(context.applicationContext, ShizukuUserService::class.java),
+        )
+            .daemon(false)
+            .processNameSuffix("shell")
+            .debuggable(BuildConfig.DEBUG)
+            .version(BuildConfig.VERSION_CODE)
+
+        val binderDeferred = CompletableDeferred<IShellService?>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                val iface = service?.let { IShellService.Stub.asInterface(it) }
+                cachedShizukuService = iface
+                if (!binderDeferred.isCompleted) binderDeferred.complete(iface)
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                cachedShizukuService = null
+                if (!binderDeferred.isCompleted) binderDeferred.complete(null)
+            }
+        }
+
+        return try {
+            withContext(Dispatchers.Main) {
+                Shizuku.bindUserService(args, connection)
+            }
+            val service = withTimeoutOrNull(4_500L) { binderDeferred.await() }
+            if (service != null) {
+                cachedShizukuArgs = args
+                cachedShizukuConnection = connection
+                cachedShizukuService = service
+            } else {
                 runCatching {
                     withContext(Dispatchers.Main) {
                         Shizuku.unbindUserService(args, connection, true)
                     }
                 }
             }
+            service
+        } catch (_: Throwable) {
+            null
         }
-
-    companion object {
-        private val shizukuMutex = Mutex()
     }
 
-    private fun executeViaRoot(commands: List<String>): List<ShellExecLine> {
-        if (commands.isEmpty()) return emptyList()
-        return runCatching {
-            val process = ProcessBuilder("su")
+    private fun scheduleShizukuIdleClose() {
+        shizukuIdleCloseJob?.cancel()
+        shizukuIdleCloseJob = sessionIdleScope.launch {
+            delay(SHELL_IDLE_TIMEOUT_MS)
+            shizukuMutex.withLock {
+                unbindShizukuLocked()
+            }
+        }
+    }
+
+    private suspend fun unbindShizukuLocked() {
+        val args = cachedShizukuArgs
+        val conn = cachedShizukuConnection
+        cachedShizukuService = null
+        cachedShizukuArgs = null
+        cachedShizukuConnection = null
+        if (args != null && conn != null) {
+            runCatching {
+                withContext(Dispatchers.Main) {
+                    Shizuku.unbindUserService(args, conn, true)
+                }
+            }
+        }
+    }
+
+    private suspend fun executeViaRoot(commands: List<String>): List<ShellExecLine> =
+        rootMutex.withLock {
+            if (commands.isEmpty()) return@withLock emptyList()
+            rootIdleCloseJob?.cancel()
+            val firstAttempt = runCatching { runInWarmRootSessionLocked(commands) }
+            val result = if (firstAttempt.isSuccess) {
+                firstAttempt.getOrThrow()
+            } else {
+                closeRootSessionLocked()
+                runCatching { runInWarmRootSessionLocked(commands) }.getOrElse { err ->
+                    closeRootSessionLocked()
+                    val msg = err.message ?: err::class.simpleName.orEmpty()
+                    commands.map { ShellExecLine(it, -1, msg) }
+                }
+            }
+            scheduleRootIdleClose()
+            result
+        }
+
+    private fun runInWarmRootSessionLocked(commands: List<String>): List<ShellExecLine> {
+        var proc = cachedRootProcess
+        var writer = cachedRootWriter
+        var reader = cachedRootReader
+        if (proc == null || !proc.isAlive || writer == null || reader == null) {
+            closeRootSessionLocked()
+            proc = ProcessBuilder("su")
                 .redirectErrorStream(true)
                 .start()
-            BufferedWriter(OutputStreamWriter(process.outputStream)).use { writer ->
-                commands.forEachIndexed { idx, cmd ->
-                    writer.write(cmd)
-                    writer.newLine()
-                    writer.write("echo \"__GR_END_${idx}:$?\"")
-                    writer.newLine()
-                }
-                writer.write("exit")
-                writer.newLine()
-                writer.flush()
-            }
-
-            val buckets = Array(commands.size) { StringBuilder() }
-            val exitCodes = IntArray(commands.size) { -1 }
-            var currentIdx = 0
-            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
-                var line = reader.readLine()
-                while (line != null) {
-                    if (line.startsWith("__GR_END_")) {
-                        val suffix = line.removePrefix("__GR_END_")
-                        val colon = suffix.indexOf(':')
-                        val idx = suffix.substring(0, colon.coerceAtLeast(0)).toIntOrNull()
-                        val code = if (colon >= 0) suffix.substring(colon + 1).toIntOrNull() ?: -1 else -1
-                        if (idx != null && idx in exitCodes.indices) {
-                            exitCodes[idx] = code
-                            currentIdx = (idx + 1).coerceAtMost(commands.lastIndex)
-                        }
-                    } else if (currentIdx in buckets.indices && buckets[currentIdx].length < 8_000) {
-                        if (buckets[currentIdx].isNotEmpty()) buckets[currentIdx].append('\n')
-                        buckets[currentIdx].append(line)
-                    }
-                    line = reader.readLine()
-                }
-            }
-            val finished = process.waitFor(15_000L, TimeUnit.MILLISECONDS)
-            if (!finished) {
-                process.destroyForcibly()
-            }
-            commands.mapIndexed { idx, cmd ->
-                ShellExecLine(cmd, exitCodes[idx], buckets[idx].toString().trim())
-            }
-        }.getOrElse { err ->
-            val msg = err.message ?: err::class.simpleName.orEmpty()
-            commands.map { ShellExecLine(it, -1, msg) }
+            writer = BufferedWriter(OutputStreamWriter(proc.outputStream))
+            reader = BufferedReader(InputStreamReader(proc.inputStream))
+            cachedRootProcess = proc
+            cachedRootWriter = writer
+            cachedRootReader = reader
         }
+
+        val token = rootBatchCounter++
+        val endMarker = "__GR_BATCH_DONE_${token}__"
+        commands.forEachIndexed { idx, cmd ->
+            writer.write(cmd)
+            writer.newLine()
+            writer.write("echo \"__GR_END_${token}_${idx}:$?\"")
+            writer.newLine()
+        }
+        writer.write("echo \"$endMarker\"")
+        writer.newLine()
+        writer.flush()
+
+        val buckets = Array(commands.size) { StringBuilder() }
+        val exitCodes = IntArray(commands.size) { -1 }
+        var currentIdx = 0
+        val prefix = "__GR_END_${token}_"
+        while (true) {
+            val line = reader.readLine() ?: throw IllegalStateException("Root shell closed unexpectedly")
+            if (line == endMarker) break
+            if (line.startsWith(prefix)) {
+                val suffix = line.removePrefix(prefix)
+                val colon = suffix.indexOf(':')
+                val idx = suffix.substring(0, colon.coerceAtLeast(0)).toIntOrNull()
+                val code = if (colon >= 0) suffix.substring(colon + 1).toIntOrNull() ?: -1 else -1
+                if (idx != null && idx in exitCodes.indices) {
+                    exitCodes[idx] = code
+                    currentIdx = (idx + 1).coerceAtMost(commands.lastIndex)
+                }
+            } else if (currentIdx in buckets.indices && buckets[currentIdx].length < 8_000) {
+                if (buckets[currentIdx].isNotEmpty()) buckets[currentIdx].append('\n')
+                buckets[currentIdx].append(line)
+            }
+        }
+        return commands.mapIndexed { idx, cmd ->
+            ShellExecLine(cmd, exitCodes[idx], buckets[idx].toString().trim())
+        }
+    }
+
+    private fun scheduleRootIdleClose() {
+        rootIdleCloseJob?.cancel()
+        rootIdleCloseJob = sessionIdleScope.launch {
+            delay(SHELL_IDLE_TIMEOUT_MS)
+            rootMutex.withLock {
+                closeRootSessionLocked()
+            }
+        }
+    }
+
+    private fun closeRootSessionLocked() {
+        runCatching {
+            cachedRootWriter?.write("exit\n")
+            cachedRootWriter?.flush()
+            cachedRootWriter?.close()
+        }
+        runCatching { cachedRootReader?.close() }
+        runCatching {
+            val p = cachedRootProcess
+            if (p != null && !p.waitFor(500L, TimeUnit.MILLISECONDS)) {
+                p.destroyForcibly()
+            }
+        }
+        cachedRootWriter = null
+        cachedRootReader = null
+        cachedRootProcess = null
+    }
+
+    companion object {
+        private const val SHELL_IDLE_TIMEOUT_MS = 15_000L
+        private val sessionIdleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        private val shizukuMutex = Mutex()
+        private var cachedShizukuService: IShellService? = null
+        private var cachedShizukuArgs: Shizuku.UserServiceArgs? = null
+        private var cachedShizukuConnection: ServiceConnection? = null
+        private var shizukuIdleCloseJob: Job? = null
+
+        private val rootMutex = Mutex()
+        private var cachedRootProcess: java.lang.Process? = null
+        private var cachedRootWriter: BufferedWriter? = null
+        private var cachedRootReader: BufferedReader? = null
+        private var rootIdleCloseJob: Job? = null
+        private var rootBatchCounter: Long = 0L
     }
 }

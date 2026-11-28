@@ -40,6 +40,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -114,8 +119,8 @@ import com.greenify.reborn.model.StandbyBucket
 import com.greenify.reborn.model.WorkingMode
 
 internal object AppIconCache {
-    // Byte-budgeted (KB) cache capped at 6 MiB so downsampled 44dp icons never bloat native/EGL memory
-    private val cache = object : LruCache<String, ImageBitmap>(6 * 1024) {
+    // Byte-budgeted (KB) cache capped at 12 MiB so all ~150 downsampled 44dp app icons stay hot in RAM
+    private val cache = object : LruCache<String, ImageBitmap>(12 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap): Int {
             return ((value.width.toLong() * value.height.toLong() * 4L) / 1024L)
                 .toInt()
@@ -155,21 +160,30 @@ fun AppIconImage(
     contentDescription: String,
     modifier: Modifier = Modifier,
 ) {
+    val cached = remember(packageName) { AppIconCache.get(packageName) }
+    if (cached != null) {
+        Image(
+            bitmap = cached,
+            contentDescription = contentDescription,
+            filterQuality = FilterQuality.Medium,
+            modifier = modifier
+                .size(44.dp)
+                .clip(AppIconShape),
+        )
+        return
+    }
     val context = LocalContext.current
     val targetPx = with(LocalDensity.current) { 44.dp.roundToPx() }.coerceIn(72, 160)
-    val initial = remember(packageName) { AppIconCache.get(packageName) }
-    val bitmap by produceState<ImageBitmap?>(initialValue = initial, packageName, targetPx) {
-        if (value == null) {
-            val loaded = withContext(Dispatchers.IO) {
-                runCatching {
-                    val drawable = context.packageManager.getApplicationIcon(packageName)
-                    drawableToBitmap(drawable, targetPx).asImageBitmap()
-                }.getOrNull()
-            }
-            if (loaded != null) {
-                AppIconCache.put(packageName, loaded)
-                value = loaded
-            }
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, packageName, targetPx) {
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val drawable = context.packageManager.getApplicationIcon(packageName)
+                drawableToBitmap(drawable, targetPx).asImageBitmap()
+            }.getOrNull()
+        }
+        if (loaded != null) {
+            AppIconCache.put(packageName, loaded)
+            value = loaded
         }
     }
 
@@ -181,17 +195,19 @@ fun AppIconImage(
             filterQuality = FilterQuality.Medium,
             modifier = modifier
                 .size(44.dp)
-                .clip(RoundedCornerShape(13.dp)),
+                .clip(AppIconShape),
         )
     } else {
         Box(
             modifier = modifier
                 .size(44.dp)
-                .clip(RoundedCornerShape(13.dp))
+                .clip(AppIconShape)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         )
     }
 }
+
+private val AppIconShape = RoundedCornerShape(13.dp)
 
 private fun drawableToBitmap(drawable: Drawable, targetPx: Int): Bitmap {
     if (drawable is BitmapDrawable && drawable.bitmap != null) {
@@ -379,6 +395,8 @@ fun AllSetBackendCard(
     }
 }
 
+private val PillBadgeShape = RoundedCornerShape(50)
+
 @Composable
 fun StandbyBucketChip(
     bucket: StandbyBucket,
@@ -400,10 +418,10 @@ fun StandbyBucketChip(
         StandbyBucket.RESTRICTED -> MaterialTheme.colorScheme.onPrimaryContainer
         StandbyBucket.EXEMPTED, StandbyBucket.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(50),
-        color = container,
+    Box(
+        modifier = modifier
+            .background(container, PillBadgeShape)
+            .padding(horizontal = 9.dp, vertical = 3.dp),
     ) {
         Text(
             text = bucket.label,
@@ -411,7 +429,6 @@ fun StandbyBucketChip(
             color = content,
             maxLines = 1,
             softWrap = false,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
         )
     }
 }
@@ -426,6 +443,8 @@ fun MiuixSearchBar(
     placeholder: String,
     modifier: Modifier = Modifier,
 ) {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -461,6 +480,13 @@ fun MiuixSearchBar(
                     value = query,
                     onValueChange = onQueryChange,
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                        },
+                    ),
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
@@ -567,569 +593,3 @@ fun GreenifySwitch(
 private fun lerp(start: Float, stop: Float, fraction: Float): Float =
     start + (stop - start) * fraction
 
-/**
- * In-window flowy bottom sheet overlay that runs inside MainActivity's edge-to-edge surface,
- * eliminating Dialog window startup/close hitches and guaranteeing transparent system bars.
- */
-@Composable
-fun <T : Any> FlowyBottomSheet(
-    targetState: T?,
-    onDismissRequest: () -> Unit,
-    modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.(T) -> Unit,
-) {
-    var retainedState by remember { mutableStateOf(targetState) }
-    if (targetState != null) {
-        retainedState = targetState
-    }
-    val activeState = retainedState ?: return
-
-    val scope = rememberCoroutineScope()
-    val progress = remember { Animatable(0f, visibilityThreshold = 0.0005f) }
-    var sheetHeightPx by remember { mutableFloatStateOf(0f) }
-    var pendingDismissVelocity by remember { mutableFloatStateOf(0f) }
-
-    val openSpring = remember {
-        spring<Float>(
-            dampingRatio = 0.90f,
-            stiffness = 420f,
-            visibilityThreshold = 0.0005f,
-        )
-    }
-    val closeSpring = remember {
-        spring<Float>(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = 340f,
-            visibilityThreshold = 0.0005f,
-        )
-    }
-
-    val isShowing = targetState != null
-    LaunchedEffect(isShowing) {
-        if (isShowing) {
-            pendingDismissVelocity = 0f
-            // Let first composition + layout measure finish offscreen before starting the open spring clock.
-            if (sheetHeightPx <= 0f) {
-                snapshotFlow { sheetHeightPx }.first { it > 0f }
-            }
-            withFrameNanos { }
-            progress.animateTo(1f, openSpring)
-        } else {
-            val initVel = pendingDismissVelocity
-            pendingDismissVelocity = 0f
-            progress.animateTo(0f, closeSpring, initialVelocity = initVel)
-            retainedState = null
-        }
-    }
-
-    BackHandler(enabled = isShowing) {
-        onDismissRequest()
-    }
-
-    val nestedScrollConnection = remember(onDismissRequest) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.UserInput) return Offset.Zero
-                val h = sheetHeightPx.coerceAtLeast(1f)
-                // Only intercept if sheet is already pulled partway down
-                if (progress.value < 0.999f) {
-                    val delta = -available.y / h
-                    val next = (progress.value + delta).coerceIn(0f, 1f)
-                    val consumedY = (progress.value - next) * h
-                    scope.launch(start = CoroutineStart.UNDISPATCHED) { progress.snapTo(next) }
-                    return Offset(0f, consumedY)
-                }
-                return Offset.Zero
-            }
-
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource,
-            ): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 0f) {
-                    val h = sheetHeightPx.coerceAtLeast(1f)
-                    val next = (progress.value - available.y / h).coerceIn(0f, 1f)
-                    scope.launch(start = CoroutineStart.UNDISPATCHED) { progress.snapTo(next) }
-                    return Offset(0f, available.y)
-                }
-                return Offset.Zero
-            }
-
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (progress.value < 0.999f) {
-                    val h = sheetHeightPx.coerceAtLeast(1f)
-                    if (available.y > 750f || progress.value < 0.72f) {
-                        pendingDismissVelocity = (-available.y / h).coerceAtMost(0f)
-                        onDismissRequest()
-                    } else {
-                        progress.animateTo(1f, openSpring)
-                    }
-                    return available
-                }
-                return Velocity.Zero
-            }
-        }
-    }
-
-    Box(modifier = modifier.fillMaxSize()) {
-        // Soft dim scrim that tracks exact sheet progress
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) }
-                .background(Color.Black.copy(alpha = 0.46f))
-                .pointerInput(isShowing) {
-                    if (isShowing) {
-                        detectTapGestures { onDismissRequest() }
-                    }
-                },
-        )
-
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(top = 10.dp)
-                .onSizeChanged { sheetHeightPx = it.height.toFloat() }
-                .graphicsLayer {
-                    val h = size.height
-                    translationY = if (h > 0f) {
-                        (1f - progress.value.coerceIn(0f, 1f)) * h
-                    } else {
-                        4000f
-                    }
-                }
-                .nestedScroll(nestedScrollConnection)
-                // Handle vertical swipe-to-dismiss from handle, header, or any non-scrollable surface area
-                .pointerInput(isShowing) {
-                    if (!isShowing) return@pointerInput
-                    val tracker = VelocityTracker()
-                    detectVerticalDragGestures(
-                        onDragStart = { tracker.resetTracking() },
-                        onVerticalDrag = { change, dragAmount ->
-                            change.consume()
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            val h = sheetHeightPx.coerceAtLeast(1f)
-                            val next = (progress.value - dragAmount / h).coerceIn(0f, 1f)
-                            scope.launch(start = CoroutineStart.UNDISPATCHED) { progress.snapTo(next) }
-                        },
-                        onDragEnd = {
-                            val h = sheetHeightPx.coerceAtLeast(1f)
-                            val vy = tracker.calculateVelocity().y
-                            if (vy > 750f || progress.value < 0.72f) {
-                                pendingDismissVelocity = (-vy / h).coerceAtMost(0f)
-                                onDismissRequest()
-                            } else {
-                                scope.launch { progress.animateTo(1f, openSpring) }
-                            }
-                        },
-                        onDragCancel = {
-                            scope.launch { progress.animateTo(1f, openSpring) }
-                        },
-                    )
-                }
-                // Consume taps on empty sheet surface so they do not pass to scrim behind
-                .pointerInput(Unit) { detectTapGestures { } },
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                // Visual drag handle
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 8.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(38.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f)),
-                    )
-                }
-
-                content(activeState)
-            }
-        }
-    }
-}
-
-/**
- * Fades horizontally scrollable pill rows cleanly along screen/container borders.
- */
-fun Modifier.fadingHorizontalEdges(
-    scrollState: ScrollState,
-    fadeWidth: Dp = 24.dp,
-): Modifier = this
-    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-    .drawWithContent {
-        drawContent()
-        val fadePx = fadeWidth.toPx().coerceAtMost(size.width * 0.25f)
-        if (fadePx <= 0f || size.width <= 0f) return@drawWithContent
-
-        val leftAlpha = (scrollState.value / fadePx).coerceIn(0f, 1f)
-        if (leftAlpha > 0.01f) {
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    0f to Color.Black.copy(alpha = 1f - leftAlpha),
-                    1f to Color.Black,
-                    startX = 0f,
-                    endX = fadePx,
-                ),
-                size = Size(fadePx, size.height),
-                blendMode = BlendMode.DstIn,
-            )
-        }
-
-        val remaining = (scrollState.maxValue - scrollState.value).toFloat()
-        val rightAlpha = (remaining / fadePx).coerceIn(0f, 1f)
-        if (rightAlpha > 0.01f) {
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    0f to Color.Black,
-                    1f to Color.Black.copy(alpha = 1f - rightAlpha),
-                    startX = size.width - fadePx,
-                    endX = size.width,
-                ),
-                topLeft = Offset(size.width - fadePx, 0f),
-                size = Size(fadePx, size.height),
-                blendMode = BlendMode.DstIn,
-            )
-        }
-    }
-
-/**
- * Observes scroll direction of a [LazyListState] using anchor hysteresis so overscroll
- * bounces at the top/bottom never cause false menu-bar label flicker.
- */
-@Composable
-fun ObserveScrollCollapse(
-    listState: LazyListState,
-    onCollapseChange: (Boolean) -> Unit,
-) {
-    val currentCallback by rememberUpdatedState(onCollapseChange)
-    val density = LocalDensity.current
-    val downThresholdPx = with(density) { 12.dp.roundToPx() }
-    val upThresholdPx = with(density) { 10.dp.roundToPx() }
-    val topPinPx = with(density) { 12.dp.roundToPx() }
-
-    LaunchedEffect(listState) {
-        var anchorIndex = listState.firstVisibleItemIndex
-        var anchorOffset = listState.firstVisibleItemScrollOffset
-        var collapsed = false
-
-        snapshotFlow {
-            listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
-        }.collect { (idx, off) ->
-            if (idx == 0 && off <= topPinPx) {
-                anchorIndex = idx
-                anchorOffset = off
-                if (collapsed) {
-                    collapsed = false
-                    currentCallback(false)
-                }
-                return@collect
-            }
-
-            if (!collapsed) {
-                val movedUp = idx < anchorIndex || (idx == anchorIndex && off < anchorOffset)
-                if (movedUp) {
-                    anchorIndex = idx
-                    anchorOffset = off
-                } else {
-                    val movedDownEnough = idx > anchorIndex ||
-                        (idx == anchorIndex && off - anchorOffset > downThresholdPx)
-                    if (movedDownEnough) {
-                        collapsed = true
-                        anchorIndex = idx
-                        anchorOffset = off
-                        currentCallback(true)
-                    }
-                }
-            } else {
-                val movedDown = idx > anchorIndex || (idx == anchorIndex && off > anchorOffset)
-                if (movedDown) {
-                    anchorIndex = idx
-                    anchorOffset = off
-                } else {
-                    val movedUpEnough = idx < anchorIndex ||
-                        (idx == anchorIndex && anchorOffset - off > upThresholdPx)
-                    if (movedUpEnough) {
-                        collapsed = false
-                        anchorIndex = idx
-                        anchorOffset = off
-                        currentCallback(false)
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Provides smooth single-spring boundary bounce for [LazyColumn] lists, including a tiny
- * top fling cushion when scrolling back up from bottom to top without triggering pull-to-refresh.
- */
-@Composable
-fun rememberBoundaryBounceOffset(
-    listState: LazyListState,
-    allowTopDragBounce: Boolean,
-    isPullToRefreshActive: () -> Boolean = { false },
-): Pair<NestedScrollConnection, () -> Float> {
-    val density = LocalDensity.current
-    val maxBouncePx = with(density) { 56.dp.toPx() }
-    val minFlingVelPx = with(density) { 260.dp.toPx() }
-    val maxFlingVelPx = with(density) { 860.dp.toPx() }
-    val bounceAnim = remember { Animatable(0f) }
-    val scope = rememberCoroutineScope()
-    var settleJob by remember { mutableStateOf<Job?>(null) }
-
-    val connection = remember(listState, maxBouncePx, minFlingVelPx, maxFlingVelPx, allowTopDragBounce) {
-        val settleSpec = spring<Float>(
-            dampingRatio = 0.60f,
-            stiffness = 240f,
-        )
-        val flingCushionSpec = spring<Float>(
-            dampingRatio = 0.50f,
-            stiffness = 220f,
-        )
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source != NestedScrollSource.UserInput) return Offset.Zero
-                val current = bounceAnim.value
-                if (current < 0f && available.y > 0f) {
-                    settleJob?.cancel()
-                    val consumed = available.y.coerceAtMost(-current)
-                    val next = (current + consumed).coerceAtMost(0f)
-                    scope.launch(start = CoroutineStart.UNDISPATCHED) { bounceAnim.snapTo(next) }
-                    return Offset(0f, consumed)
-                }
-                if (allowTopDragBounce && current > 0f && available.y < 0f) {
-                    settleJob?.cancel()
-                    val consumed = available.y.coerceAtLeast(-current)
-                    val next = (current + consumed).coerceAtLeast(0f)
-                    scope.launch(start = CoroutineStart.UNDISPATCHED) { bounceAnim.snapTo(next) }
-                    return Offset(0f, consumed)
-                }
-                return Offset.Zero
-            }
-
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource,
-            ): Offset {
-                if (source != NestedScrollSource.UserInput) return Offset.Zero
-                if (!listState.canScrollForward && available.y < 0f) {
-                    settleJob?.cancel()
-                    val next = (bounceAnim.value + available.y * 0.42f).coerceIn(-maxBouncePx, 0f)
-                    scope.launch(start = CoroutineStart.UNDISPATCHED) { bounceAnim.snapTo(next) }
-                    return Offset(0f, available.y)
-                }
-                if (allowTopDragBounce && !listState.canScrollBackward && available.y > 0f) {
-                    settleJob?.cancel()
-                    val next = (bounceAnim.value + available.y * 0.42f).coerceIn(0f, maxBouncePx)
-                    scope.launch(start = CoroutineStart.UNDISPATCHED) { bounceAnim.snapTo(next) }
-                    return Offset(0f, available.y)
-                }
-                return Offset.Zero
-            }
-
-            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if (bounceAnim.value != 0f) {
-                    settleJob?.cancel()
-                    val carryVel = available.y.coerceIn(-maxFlingVelPx, maxFlingVelPx)
-                    settleJob = scope.launch {
-                        bounceAnim.animateTo(0f, settleSpec, initialVelocity = carryVel)
-                    }
-                    return Velocity.Zero
-                }
-                // Lively elastic top cushion bounce when flinging upward from bottom -> top (separate from PullToRefresh)
-                if (available.y > 15f && !listState.canScrollBackward && !isPullToRefreshActive()) {
-                    settleJob?.cancel()
-                    val initVel = (available.y * 0.55f).coerceIn(minFlingVelPx, maxFlingVelPx)
-                    settleJob = scope.launch {
-                        bounceAnim.snapTo(0f)
-                        bounceAnim.animateTo(0f, flingCushionSpec, initialVelocity = initVel)
-                    }
-                    return Velocity(0f, available.y)
-                }
-                if (available.y < -15f && !listState.canScrollForward) {
-                    settleJob?.cancel()
-                    val initVel = (available.y * 0.55f).coerceIn(-maxFlingVelPx, -minFlingVelPx)
-                    settleJob = scope.launch {
-                        bounceAnim.snapTo(0f)
-                        bounceAnim.animateTo(0f, flingCushionSpec, initialVelocity = initVel)
-                    }
-                    return Velocity(0f, available.y)
-                }
-                return Velocity.Zero
-            }
-        }
-    }
-
-    return connection to { bounceAnim.value }
-}
-
-private const val LEAF_LOGO_PATH_DATA =
-    "M12 1C6.47715 1 2 5.02944 2 10V16H4L4 10.5858L8.29289 6.29288L9.70711 7.70709L6 11.4142V13.9556C11.0533 13.504 15 9.66681 15 5L15 1H12Z"
-
-/**
- * Single continuous animated leaf splash overlay: quickly draws the leaf outline via
- * [PathMeasure], morphs cleanly into the filled theme-matched mark & wordmark, and fades out.
- */
-@Composable
-fun AnimatedLogoSplashOverlay(
-    onFinished: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val strokeProgress = remember { Animatable(0f) }
-    val fillProgress = remember { Animatable(0f) }
-    val wordmarkProgress = remember { Animatable(0f) }
-    val exitAlpha = remember { Animatable(1f) }
-    val exitScale = remember { Animatable(1f) }
-
-    val baseLeafPath = remember { PathParser().parsePathString(LEAF_LOGO_PATH_DATA).toPath() }
-    val scaledLeafPath = remember { Path() }
-    val outlineSegmentPath = remember { Path() }
-    val pathMeasure = remember { PathMeasure() }
-    var lastCanvasWidth by remember { mutableFloatStateOf(-1f) }
-    var totalPathLength by remember { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(Unit) {
-        // Quick outline draw of the leaf path
-        strokeProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
-        )
-        launch {
-            fillProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-            )
-        }
-        launch {
-            wordmarkProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(dampingRatio = 0.85f, stiffness = 340f),
-            )
-        }
-        delay(340L)
-        launch {
-            exitScale.animateTo(1.05f, animationSpec = tween(durationMillis = 220))
-        }
-        exitAlpha.animateTo(0f, animationSpec = tween(durationMillis = 220))
-        onFinished()
-    }
-
-    val primary = MaterialTheme.colorScheme.primary
-    val container = MaterialTheme.colorScheme.primaryContainer
-    val onContainer = MaterialTheme.colorScheme.onPrimaryContainer
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .graphicsLayer { alpha = exitAlpha.value }
-            .background(MaterialTheme.colorScheme.background),
-        contentAlignment = Alignment.Center,
-    ) {
-        // Subtle radial glow synced with fill emergence
-        Box(
-            modifier = Modifier
-                .size(196.dp)
-                .graphicsLayer { alpha = fillProgress.value }
-                .background(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            primary.copy(alpha = 0.20f),
-                            primary.copy(alpha = 0.05f),
-                            Color.Transparent,
-                        ),
-                    ),
-                    shape = CircleShape,
-                ),
-        )
-
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.graphicsLayer {
-                scaleX = exitScale.value
-                scaleY = exitScale.value
-            },
-        ) {
-            Box(
-                modifier = Modifier.size(88.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            val p = fillProgress.value
-                            alpha = p
-                            val s = 0.90f + 0.10f * p
-                            scaleX = s
-                            scaleY = s
-                        },
-                    shape = RoundedCornerShape(26.dp),
-                    color = container,
-                    shadowElevation = 6.dp,
-                ) {}
-
-                Canvas(modifier = Modifier.size(44.dp)) {
-                    if (lastCanvasWidth != size.width) {
-                        lastCanvasWidth = size.width
-                        val scaleFactor = size.width / 16f
-                        scaledLeafPath.reset()
-                        scaledLeafPath.addPath(baseLeafPath)
-                        val matrix = Matrix().apply { scale(x = scaleFactor, y = scaleFactor) }
-                        scaledLeafPath.transform(matrix)
-                        pathMeasure.setPath(scaledLeafPath, forceClosed = false)
-                        totalPathLength = pathMeasure.length
-                    }
-
-                    val fillAlpha = fillProgress.value.coerceIn(0f, 1f)
-                    val strokeAlpha = (1f - fillAlpha * 0.72f).coerceIn(0f, 1f)
-                    val strokeColor = primary
-
-                    if (fillAlpha > 0.01f) {
-                        drawPath(
-                            path = scaledLeafPath,
-                            color = onContainer.copy(alpha = fillAlpha),
-                        )
-                    }
-                    if (strokeAlpha > 0.01f && totalPathLength > 0f) {
-                        outlineSegmentPath.reset()
-                        val endDist = totalPathLength * strokeProgress.value.coerceIn(0f, 1f)
-                        pathMeasure.getSegment(0f, endDist, outlineSegmentPath, startWithMoveTo = true)
-                        drawPath(
-                            path = outlineSegmentPath,
-                            color = strokeColor.copy(alpha = strokeAlpha),
-                            style = Stroke(
-                                width = 2.6.dp.toPx(),
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round,
-                            ),
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(18.dp))
-            Text(
-                text = "greenify-rea",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier
-                    .offset(y = (10f * (1f - wordmarkProgress.value)).dp)
-                    .graphicsLayer { alpha = wordmarkProgress.value.coerceIn(0f, 1f) },
-            )
-        }
-    }
-}

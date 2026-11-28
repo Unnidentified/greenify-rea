@@ -1,8 +1,10 @@
 package com.greenify.reborn.ui
 
 import android.app.Application
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.SystemClock
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.greenify.reborn.data.AppLogStore
@@ -17,13 +19,18 @@ import com.greenify.reborn.model.AppComponentInfo
 import com.greenify.reborn.model.AppEntry
 import com.greenify.reborn.model.AppFilterChip
 import com.greenify.reborn.model.AppOpRestriction
+import com.greenify.reborn.model.AppSortOrder
+import com.greenify.reborn.model.AppWakeupSummary
+import com.greenify.reborn.model.DevicePresets
 import com.greenify.reborn.model.EngineLogEntry
 import com.greenify.reborn.model.EnvironmentStatus
 import com.greenify.reborn.model.HibernationStrategy
+import com.greenify.reborn.model.LiveRuntimeSignals
 import com.greenify.reborn.model.PerAppPolicy
 import com.greenify.reborn.model.RecentsProtection
 import com.greenify.reborn.model.ResolvedBackend
 import com.greenify.reborn.model.StandbyBucket
+import com.greenify.reborn.model.SwipeCloseMode
 import com.greenify.reborn.model.ThemeMode
 import com.greenify.reborn.model.WakeupCategory
 import com.greenify.reborn.model.WorkingMode
@@ -43,6 +50,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 
+@Immutable
 data class MainUiState(
     val settings: UserSettingsState = UserSettingsState(),
     val environment: EnvironmentStatus = EnvironmentStatus(
@@ -61,7 +69,8 @@ data class MainUiState(
     val isRefreshing: Boolean = false,
     val isHibernating: Boolean = false,
     val homeQuery: String = "",
-    val activeFilters: Set<AppFilterChip> = setOf(AppFilterChip.USER),
+    val activeFilters: Set<AppFilterChip> = setOf(AppFilterChip.USER, AppFilterChip.AWAKE),
+    val sortOrder: AppSortOrder = AppSortOrder.AWAKE_FIRST,
     val isBatchMode: Boolean = false,
     val selectedPackages: Set<String> = emptySet(),
 ) {
@@ -72,13 +81,14 @@ data class MainUiState(
         get() = filteredApps.count { it.isStopped }
 
     val filteredApps: List<AppEntry>
-        get() = filterApps(allApps, activeFilters, homeQuery)
+        get() = filterApps(allApps, activeFilters, homeQuery, sortOrder)
 
     companion object {
         fun filterApps(
             apps: List<AppEntry>,
             activeFilters: Set<AppFilterChip>,
             query: String,
+            sortOrder: AppSortOrder = AppSortOrder.AWAKE_FIRST,
         ): List<AppEntry> {
             val q = query.trim()
             val hasUser = AppFilterChip.USER in activeFilters
@@ -89,7 +99,7 @@ data class MainUiState(
             val requireWakeups = AppFilterChip.WAKEUPS in activeFilters
             val requireConfigured = AppFilterChip.CONFIGURED in activeFilters
 
-            return apps.filter { app ->
+            val filtered = apps.filter { app ->
                 val matchesOrigin = if (hasUser || hasSystem) {
                     (hasUser && !app.isSystemApp) || (hasSystem && app.isSystemApp)
                 } else {
@@ -113,6 +123,26 @@ data class MainUiState(
                     matchesWakeups &&
                     matchesConfigured &&
                     matchesQuery
+            }
+
+            return when (sortOrder) {
+                AppSortOrder.AWAKE_FIRST -> filtered.sortedWith(
+                    compareByDescending<AppEntry> { it.inRecents }
+                        .thenBy { it.isStopped }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.label },
+                )
+                AppSortOrder.NAME_ASC -> filtered.sortedWith(
+                    compareBy(String.CASE_INSENSITIVE_ORDER) { it.label },
+                )
+                AppSortOrder.MOST_WAKEUPS -> filtered.sortedWith(
+                    compareByDescending<AppEntry> { it.wakeupSummary.totalCount }
+                        .thenByDescending { it.wakeupSummary.lastWakeupAt ?: 0L }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.label },
+                )
+                AppSortOrder.RECENTLY_NAPPED -> filtered.sortedWith(
+                    compareByDescending<AppEntry> { it.lastNappedAt ?: 0L }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.label },
+                )
             }
         }
     }
@@ -152,18 +182,36 @@ class GreenifyViewModel(application: Application) : AndroidViewModel(application
         val wakeupTrackerEnabled: Boolean,
         val enhancedWakeupSources: Boolean,
         val lastNappedTimestamps: Map<String, Long>,
-        val perAppPolicies: Map<String, PerAppPolicy>,
         val rootVerifiedPreviously: Boolean,
     )
 
     private var refreshJob: Job? = null
+    private var awakeRefreshJob: Job? = null
     private var lastRefreshRequestAtMs: Long = 0L
 
     init {
         logStore.info("SYSTEM", "Greenify session initialized (mode=${preferences.state.value.workingMode.name}).")
         viewModelScope.launch {
             preferences.state.collect { settings ->
-                _uiState.update { it.copy(settings = settings) }
+                _uiState.update { current ->
+                    // Update per-app policies in memory instantaneously without triggering a full package/dumpsys rescan.
+                    val syncedApps = if (current.allApps.isEmpty()) {
+                        current.allApps
+                    } else {
+                        current.allApps.map { app ->
+                            val latestPolicy = settings.perAppPolicies[app.packageName] ?: PerAppPolicy()
+                            if (latestPolicy == app.policy) {
+                                app
+                            } else {
+                                app.copy(
+                                    policy = latestPolicy,
+                                    wakeupSummary = if (latestPolicy.trackWakeups) app.wakeupSummary else AppWakeupSummary(),
+                                )
+                            }
+                        }
+                    }
+                    current.copy(settings = settings, allApps = syncedApps)
+                }
             }
         }
         viewModelScope.launch {
@@ -179,7 +227,6 @@ class GreenifyViewModel(application: Application) : AndroidViewModel(application
                         wakeupTrackerEnabled = s.wakeupTrackerEnabled,
                         enhancedWakeupSources = s.enhancedWakeupSources,
                         lastNappedTimestamps = s.lastNappedTimestamps,
-                        perAppPolicies = s.perAppPolicies,
                         rootVerifiedPreviously = s.rootVerifiedPreviously,
                     )
                 }
@@ -198,6 +245,7 @@ class GreenifyViewModel(application: Application) : AndroidViewModel(application
             return
         }
         lastRefreshRequestAtMs = now
+        awakeRefreshJob?.cancel()
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             val startedAt = System.currentTimeMillis()
@@ -242,46 +290,151 @@ class GreenifyViewModel(application: Application) : AndroidViewModel(application
                     hasInspectedEnvironment = true,
                 )
             }
-            val runtimeSignals = engine.queryLiveRuntimeSignals(env.resolvedBackend)
             val includeSystem = settings.includeSystemApps ||
                 AppFilterChip.SYSTEM in _uiState.value.activeFilters
+            val isColdLoad = _uiState.value.allApps.isEmpty()
 
-            val snapshot = repository.loadInstalledApps(
-                perAppPolicies = settings.perAppPolicies,
-                lastNappedTimestamps = settings.lastNappedTimestamps,
-                wakeupRecords = settings.wakeupRecords,
-                includeSystemApps = includeSystem,
-                wakeupTrackerEnabled = settings.wakeupTrackerEnabled,
-                runtimeSignals = runtimeSignals,
-            )
-            preferences.updateWakeupRecords(snapshot.updatedWakeupRecords)
-
-            if (userTriggered) {
-                val elapsed = System.currentTimeMillis() - startedAt
-                if (elapsed < 380L) delay(380L - elapsed)
-            }
-
-            _uiState.update { current ->
-                val validSelected = current.selectedPackages.intersect(snapshot.apps.map { it.packageName }.toSet())
-                current.copy(
-                    environment = env,
-                    allApps = snapshot.apps,
-                    isLoadingApps = false,
-                    isRefreshing = false,
-                    selectedPackages = validSelected,
+            if (isColdLoad) {
+                // Phase 1: load installed apps immediately in parallel with dumpsys signals so cold launch never stalls.
+                val signalsDeferred = async { engine.queryLiveRuntimeSignals(env.resolvedBackend) }
+                val initialSnapshot = repository.loadInstalledApps(
+                    perAppPolicies = settings.perAppPolicies,
+                    lastNappedTimestamps = settings.lastNappedTimestamps,
+                    wakeupRecords = settings.wakeupRecords,
+                    includeSystemApps = includeSystem,
+                    wakeupTrackerEnabled = settings.wakeupTrackerEnabled,
+                    runtimeSignals = LiveRuntimeSignals(),
                 )
+                preferences.updateWakeupRecords(initialSnapshot.updatedWakeupRecords)
+
+                _uiState.update { current ->
+                    current.copy(
+                        environment = env,
+                        allApps = initialSnapshot.apps,
+                        isLoadingApps = false,
+                        isRefreshing = false,
+                    )
+                }
+                prewarmVisibleIcons(initialSnapshot.apps)
+
+                // Phase 2: merge live Recents/Audio/Foreground badges in memory once dumpsys returns.
+                val liveSignals = signalsDeferred.await()
+                if (liveSignals.recentsPackages.isNotEmpty() ||
+                    liveSignals.activeAudioPackages.isNotEmpty() ||
+                    liveSignals.foregroundPackage != null
+                ) {
+                    _uiState.update { current ->
+                        val merged = current.allApps.map { app ->
+                            val inRecents = app.packageName in liveSignals.recentsPackages
+                            val isPlayingAudio = app.packageName in liveSignals.activeAudioPackages ||
+                                (app.isPlayingAudio && inRecents)
+                            val isFg = liveSignals.foregroundPackage?.let { it == app.packageName } ?: app.isForeground
+                            if (inRecents == app.inRecents && isPlayingAudio == app.isPlayingAudio && isFg == app.isForeground) {
+                                app
+                            } else {
+                                app.copy(
+                                    inRecents = inRecents,
+                                    isPlayingAudio = isPlayingAudio,
+                                    isForeground = isFg,
+                                )
+                            }
+                        }
+                        current.copy(allApps = merged)
+                    }
+                }
+            } else {
+                val runtimeSignals = engine.queryLiveRuntimeSignals(env.resolvedBackend)
+                val snapshot = repository.loadInstalledApps(
+                    perAppPolicies = settings.perAppPolicies,
+                    lastNappedTimestamps = settings.lastNappedTimestamps,
+                    wakeupRecords = settings.wakeupRecords,
+                    includeSystemApps = includeSystem,
+                    wakeupTrackerEnabled = settings.wakeupTrackerEnabled,
+                    runtimeSignals = runtimeSignals,
+                )
+                preferences.updateWakeupRecords(snapshot.updatedWakeupRecords)
+
+                if (userTriggered) {
+                    val elapsed = System.currentTimeMillis() - startedAt
+                    if (elapsed < 380L) delay(380L - elapsed)
+                }
+
+                _uiState.update { current ->
+                    val validSelected = current.selectedPackages.intersect(snapshot.apps.map { it.packageName }.toSet())
+                    current.copy(
+                        environment = env,
+                        allApps = snapshot.apps,
+                        isLoadingApps = false,
+                        isRefreshing = false,
+                        selectedPackages = validSelected,
+                    )
+                }
+                prewarmVisibleIcons(snapshot.apps)
             }
-            // Pre-warm top visible app icons on IO so immediate fast scrolling after open stays smooth
-            launch(kotlinx.coroutines.Dispatchers.IO) {
-                val app = getApplication<Application>()
-                val density = app.resources.displayMetrics.density
-                val targetPx = (44f * density).toInt().coerceIn(72, 160)
-                val initialPackages = MainUiState
-                    .filterApps(snapshot.apps, _uiState.value.activeFilters, _uiState.value.homeQuery)
-                    .take(14)
-                    .map { it.packageName }
-                AppIconCache.prewarm(app, initialPackages, targetPx)
+        }
+    }
+
+    /** Quietly refreshes stopped/awake flags and live runtime signals without triggering the pull-to-refresh spinner. */
+    fun refreshAwakeIndicators() {
+        val current = _uiState.value
+        if (current.isRefreshing || current.isHibernating || current.isLoadingApps || current.allApps.isEmpty()) {
+            return
+        }
+        if (refreshJob?.isActive == true || awakeRefreshJob?.isActive == true) {
+            return
+        }
+        awakeRefreshJob = viewModelScope.launch {
+            val env = current.environment
+            val (liveSignals, stoppedByPackage, anyAudioPlayingSystemWide) = coroutineScope {
+                val signalsDeferred = async { engine.queryLiveRuntimeSignals(env.resolvedBackend) }
+                val stoppedDeferred = async { repository.queryStoppedStates() }
+                val audioActiveDeferred = async { repository.isAnyAudioPlayingSystemWide() }
+                Triple(signalsDeferred.await(), stoppedDeferred.await(), audioActiveDeferred.await())
             }
+            _uiState.update { latest ->
+                if (latest.isRefreshing || latest.isHibernating || latest.isLoadingApps || latest.allApps.isEmpty()) {
+                    return@update latest
+                }
+                var changed = false
+                val updatedApps = latest.allApps.map { app ->
+                    val isStopped = stoppedByPackage[app.packageName] ?: app.isStopped
+                    val inRecents = app.packageName in liveSignals.recentsPackages
+                    val isPlayingAudio = app.packageName in liveSignals.activeAudioPackages ||
+                        (anyAudioPlayingSystemWide && app.isAudioApp && inRecents && !isStopped)
+                    val isFg = liveSignals.foregroundPackage?.let { it == app.packageName } ?: app.isForeground
+                    if (isStopped == app.isStopped &&
+                        inRecents == app.inRecents &&
+                        isPlayingAudio == app.isPlayingAudio &&
+                        isFg == app.isForeground
+                    ) {
+                        app
+                    } else {
+                        changed = true
+                        app.copy(
+                            isStopped = isStopped,
+                            inRecents = inRecents,
+                            isPlayingAudio = isPlayingAudio,
+                            isForeground = isFg,
+                        )
+                    }
+                }
+                if (!changed) latest else latest.copy(allApps = updatedApps)
+            }
+        }
+    }
+
+    private fun prewarmVisibleIcons(apps: List<AppEntry>) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val density = app.resources.displayMetrics.density
+            val targetPx = (44f * density).toInt().coerceIn(72, 160)
+            val initialPackages = (
+                MainUiState
+                    .filterApps(apps, _uiState.value.activeFilters, _uiState.value.homeQuery, _uiState.value.sortOrder)
+                    .map { it.packageName } +
+                    apps.asSequence().filter { !it.isSystemApp }.map { it.packageName }
+                ).distinct().take(120)
+            AppIconCache.prewarm(app, initialPackages, targetPx)
         }
     }
 
@@ -402,7 +555,21 @@ class GreenifyViewModel(application: Application) : AndroidViewModel(application
 
     fun updateAppPolicy(packageName: String, transform: (PerAppPolicy) -> PerAppPolicy) {
         preferences.updateAppPolicy(packageName, transform)
+        val updated = preferences.state.value.perAppPolicies[packageName] ?: PerAppPolicy()
+        if (!updated.trackWakeups) {
+            preferences.clearWakeupRecords(packageName)
+        }
         RecentsSwipeMonitorService.sync(getApplication(), preferences.state.value)
+    }
+
+    fun resetAppPolicy(packageName: String) {
+        preferences.updateAppPolicy(packageName) { PerAppPolicy() }
+        RecentsSwipeMonitorService.sync(getApplication(), preferences.state.value)
+        _events.tryEmit("Reset rules to defaults.")
+    }
+
+    fun setSortOrder(order: AppSortOrder) {
+        _uiState.update { it.copy(sortOrder = order) }
     }
 
     fun updateBatchPolicy(packages: List<String>, transform: (PerAppPolicy) -> PerAppPolicy) {
@@ -557,8 +724,77 @@ class GreenifyViewModel(application: Application) : AndroidViewModel(application
     fun setThemeMode(mode: ThemeMode) = preferences.setThemeMode(mode)
     fun setDynamicColor(enabled: Boolean) = preferences.setDynamicColor(enabled)
     fun setForceMaxRefreshRate(enabled: Boolean) = preferences.setForceMaxRefreshRate(enabled)
+    fun setDisableScrollBounce(enabled: Boolean) = preferences.setDisableScrollBounce(enabled)
     fun setLiquidGlassBottomBar(enabled: Boolean) = preferences.setLiquidGlassBottomBar(enabled)
     fun setMenuBarTint(enabled: Boolean) = preferences.setMenuBarTint(enabled)
+    fun setDroidSpacesUi(enabled: Boolean) = preferences.setDroidSpacesUi(enabled)
+    fun setHardenedNapEnabled(enabled: Boolean) = preferences.setHardenedNapEnabled(enabled)
+
+    fun setPlayStoreFreezePreset(enabled: Boolean) {
+        preferences.setPlayStoreFreezePreset(enabled)
+        viewModelScope.launch {
+            engine.applyPlayStorePreset(freeze = enabled)
+                .onSuccess {
+                    _events.tryEmit(
+                        if (enabled) {
+                            "Play Store frozen. Tap Open Play Store anytime to launch on demand."
+                        } else {
+                            "Play Store unfrozen and restored to launcher."
+                        },
+                    )
+                    refreshAll(force = true)
+                }
+                .onFailure { _events.tryEmit("Play Store preset failed: ${it.message}") }
+        }
+    }
+
+    fun wakeAndLaunchPlayStore() {
+        viewModelScope.launch {
+            engine.applyPlayStorePreset(freeze = false)
+                .onSuccess {
+                    val app = getApplication<Application>()
+                    val launchIntent = app.packageManager
+                        .getLaunchIntentForPackage(DevicePresets.PLAY_STORE_PACKAGE)
+                        ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (launchIntent != null) {
+                        runCatching { app.startActivity(launchIntent) }
+                            .onFailure { _events.tryEmit("Enabled Play Store, but could not launch: ${it.message}") }
+                    } else {
+                        _events.tryEmit("Play Store enabled.")
+                    }
+                }
+                .onFailure { _events.tryEmit("Could not wake Play Store: ${it.message}") }
+        }
+    }
+
+    fun setOnePlusCameraPreset(enabled: Boolean) {
+        preferences.setOnePlusCameraPreset(enabled)
+        if (enabled) {
+            preferences.updateAppPolicy(DevicePresets.OPLUS_CAMERA_PACKAGE) {
+                it.copy(autoCloseOnSwipe = SwipeCloseMode.ALWAYS_CLOSE)
+            }
+        } else {
+            preferences.updateAppPolicy(DevicePresets.OPLUS_CAMERA_PACKAGE) {
+                it.copy(autoCloseOnSwipe = SwipeCloseMode.INHERIT)
+            }
+        }
+        RecentsSwipeMonitorService.sync(getApplication(), preferences.state.value)
+        viewModelScope.launch {
+            engine.applyOnePlusCameraPreset(enable = enabled)
+                .onSuccess {
+                    _events.tryEmit(
+                        if (enabled) {
+                            "OnePlus Camera nap preset applied (background appops + ApsService stop)."
+                        } else {
+                            "OnePlus Camera preset reverted to defaults."
+                        },
+                    )
+                    refreshAll(force = true)
+                }
+                .onFailure { _events.tryEmit("OnePlus Camera preset failed: ${it.message}") }
+        }
+    }
+
     fun setIncludeSystemApps(include: Boolean) = preferences.setIncludeSystemApps(include)
 
     fun requestShizukuPermission() {

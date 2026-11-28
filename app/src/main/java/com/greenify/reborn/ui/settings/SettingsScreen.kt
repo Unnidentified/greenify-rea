@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.greenify.reborn.BuildConfig
 import com.greenify.reborn.model.EngineLogEntry
@@ -67,6 +68,10 @@ fun SettingsScreen(
     onOpenLogsSheet: () -> Unit,
     onSelectWorkingMode: (WorkingMode) -> Unit,
     onShallowChange: (Boolean) -> Unit,
+    onHardenedNapChange: (Boolean) -> Unit,
+    onPlayStorePresetChange: (Boolean) -> Unit,
+    onWakePlayStore: () -> Unit,
+    onOnePlusCameraPresetChange: (Boolean) -> Unit,
     onTargetBucketChange: (StandbyBucket) -> Unit,
     onExcludeRecentsChange: (Boolean) -> Unit,
     onProtectAudioChange: (Boolean) -> Unit,
@@ -87,7 +92,9 @@ fun SettingsScreen(
     onSelectThemeMode: (ThemeMode) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onMenuBarTintChange: (Boolean) -> Unit,
+    onDroidSpacesUiChange: (Boolean) -> Unit,
     onForceMaxRefreshRateChange: (Boolean) -> Unit,
+    onDisableScrollBounceChange: (Boolean) -> Unit,
     onLiquidGlassBottomBarChange: (Boolean) -> Unit,
     onRequestShizuku: () -> Unit,
     onOpenShizukuApp: () -> Unit,
@@ -97,6 +104,9 @@ fun SettingsScreen(
     onExportJson: () -> Unit,
     onImportJson: () -> Unit,
     onBottomBarCollapsedChange: (Boolean) -> Unit,
+    topContentPadding: Dp? = null,
+    bottomContentPadding: Dp = 132.dp,
+    showTitleHeader: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var showModeDialog by remember { mutableStateOf(false) }
@@ -105,10 +115,11 @@ fun SettingsScreen(
     var showIntervalDialog by remember { mutableStateOf(false) }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val listState = rememberLazyListState()
-    ObserveScrollCollapse(listState = listState, onCollapseChange = onBottomBarCollapsedChange)
+    val bounceEnabled = !state.settings.disableScrollBounce
     val (bounceNestedScroll, bounceOffsetPx) = rememberBoundaryBounceOffset(
         listState = listState,
         allowTopDragBounce = true,
+        enabled = bounceEnabled,
     )
 
     CompositionLocalProvider(LocalOverscrollFactory provides null) {
@@ -116,23 +127,27 @@ fun SettingsScreen(
         state = listState,
         modifier = modifier
             .fillMaxSize()
-            .nestedScroll(bounceNestedScroll)
-            .graphicsLayer { translationY = bounceOffsetPx() },
+            .then(if (bounceEnabled) Modifier.nestedScroll(bounceNestedScroll) else Modifier)
+            .graphicsLayer {
+                if (bounceEnabled) translationY = bounceOffsetPx()
+            },
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
-            top = statusBarTop + 16.dp,
-            bottom = 132.dp,
+            top = topContentPadding ?: (statusBarTop + 16.dp),
+            bottom = bottomContentPadding,
         ),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item {
-            Text(
-                text = "Settings",
-                style = MaterialTheme.typography.displaySmall,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-            )
+        if (showTitleHeader) {
+            item {
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                )
+            }
         }
 
         item {
@@ -206,6 +221,13 @@ fun SettingsScreen(
                     onCheckedChange = onShallowChange,
                 )
                 InsetDivider()
+                MiuixSwitchRow(
+                    title = "Hardened Nap (One-Shot)",
+                    subtitle = "Also restrict background execution & jobs via AppOps on nap — zero background watcher",
+                    checked = state.settings.hardenedNapEnabled,
+                    onCheckedChange = onHardenedNapChange,
+                )
+                InsetDivider()
                 MiuixActionRow(
                     title = "Target Standby Bucket",
                     subtitle = "${state.settings.defaultTargetBucket.label} (applied during hibernation)",
@@ -257,6 +279,33 @@ fun SettingsScreen(
                     subtitle = "Smart Hibernation: skip whichever app is currently on screen",
                     checked = state.settings.excludeForegroundApp,
                     onCheckedChange = onExcludeForegroundChange,
+                )
+            }
+        }
+
+        item {
+            SectionTitle("Device Presets")
+            MiuixGroupCard {
+                MiuixSwitchRow(
+                    title = "Play Store Hard Freeze",
+                    subtitle = "Disable com.android.vending when napped to stop GMS/job wakes (launch on-demand below)",
+                    checked = state.settings.playStoreFreezePreset,
+                    onCheckedChange = onPlayStorePresetChange,
+                )
+                if (state.settings.playStoreFreezePreset) {
+                    InsetDivider()
+                    MiuixActionRow(
+                        title = "Open Play Store",
+                        subtitle = "Temporarily enable and launch Google Play Store on demand",
+                        onClick = onWakePlayStore,
+                    )
+                }
+                InsetDivider()
+                MiuixSwitchRow(
+                    title = "OnePlus Camera Nap Preset",
+                    subtitle = "Permanent background AppOps + auto-close ApsService with 4s HDR/Night photo grace",
+                    checked = state.settings.onePlusCameraPreset,
+                    onCheckedChange = onOnePlusCameraPresetChange,
                 )
             }
         }
@@ -374,6 +423,13 @@ fun SettingsScreen(
                 )
                 InsetDivider()
                 MiuixSwitchRow(
+                    title = "DroidSpaces UI",
+                    subtitle = "Switch to a compact bordered dashboard layout with a 3-tab bottom bar",
+                    checked = state.settings.droidSpacesUi,
+                    onCheckedChange = onDroidSpacesUiChange,
+                )
+                InsetDivider()
+                MiuixSwitchRow(
                     title = "Force Max Refresh Rate",
                     subtitle = "Lock the display to its highest supported Hz for smoother scrolling",
                     checked = state.settings.forceMaxRefreshRate,
@@ -381,8 +437,15 @@ fun SettingsScreen(
                 )
                 InsetDivider()
                 MiuixSwitchRow(
-                    title = "Liquid Glass Bottom Bar",
-                    subtitle = "Real-time backdrop blur, lens refraction, and damped droplet navigation",
+                    title = "Disable Scroll Bounce",
+                    subtitle = "Turn off elastic over-scroll bounce animations at list edges",
+                    checked = state.settings.disableScrollBounce,
+                    onCheckedChange = onDisableScrollBounceChange,
+                )
+                InsetDivider()
+                MiuixSwitchRow(
+                    title = "Liquid Glass Blur",
+                    subtitle = "Real-time backdrop blur & refraction on the status bar and floating glass bar",
                     checked = state.settings.liquidGlassBottomBar,
                     onCheckedChange = onLiquidGlassBottomBarChange,
                 )

@@ -69,7 +69,7 @@ class HibernationWorker(
             return Result.success()
         }
 
-        val batchResult = engine.hibernate(packages)
+        val batchResult = engine.hibernate(packages, preloadedSignals = runtimeSignals)
         if (settings.quickActionNotificationEnabled && batchResult.succeeded.isNotEmpty()) {
             postSummaryNotification(applicationContext, batchResult.message)
         }
@@ -117,7 +117,7 @@ class HibernationWorker(
     }
 
     companion object {
-        private const val SUMMARY_NOTIFICATION_ID = 4102
+        private const val SUMMARY_NOTIFICATION_ID = 4103
     }
 }
 

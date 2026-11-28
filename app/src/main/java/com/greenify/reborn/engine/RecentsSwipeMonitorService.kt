@@ -29,6 +29,7 @@ import com.greenify.reborn.data.AppLogStore
 import com.greenify.reborn.data.AppPreferences
 import com.greenify.reborn.data.DeviceAppRepository
 import com.greenify.reborn.data.UserSettingsState
+import com.greenify.reborn.model.DevicePresets
 import com.greenify.reborn.model.HibernationStrategy
 import com.greenify.reborn.model.PerAppPolicy
 import com.greenify.reborn.model.ResolvedBackend
@@ -92,6 +93,7 @@ class RecentsSwipeMonitorService : Service() {
         logStore = AppLogStore.getInstance(applicationContext)
 
         promoteToForeground()
+        isServiceRunning = true
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -105,6 +107,9 @@ class RecentsSwipeMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Android 12+ requires startForeground() on every startForegroundService() delivery,
+        // even when the service is already running or about to stopSelf().
+        promoteToForeground()
         if (!shouldMonitor(preferences.state.value)) {
             stopSelf()
             return START_NOT_STICKY
@@ -117,6 +122,7 @@ class RecentsSwipeMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
         runCatching { unregisterReceiver(screenReceiver) }
         stopMonitorLoop()
         unbindCachedShizuku()
@@ -219,13 +225,33 @@ class RecentsSwipeMonitorService : Service() {
         }
         if (eligible.isEmpty()) return
 
-        val result = engine.hibernate(eligible, ignoreRecentsAndAudioProtection = true)
-        if (result.succeeded.isNotEmpty()) {
-            logStore.exec(
-                tag = "SWIPE_CLOSE",
-                message = "Auto-closed ${result.succeeded.size} swiped Recents app(s).",
-                detail = result.succeeded.joinToString(", "),
-            )
+        val (cameraPkgs, immediatePkgs) = eligible.partition {
+            it == DevicePresets.OPLUS_CAMERA_PACKAGE
+        }
+        if (immediatePkgs.isNotEmpty()) {
+            val result = engine.hibernate(immediatePkgs, ignoreRecentsAndAudioProtection = true)
+            if (result.succeeded.isNotEmpty()) {
+                logStore.exec(
+                    tag = "SWIPE_CLOSE",
+                    message = "Auto-closed ${result.succeeded.size} swiped Recents app(s).",
+                    detail = result.succeeded.joinToString(", "),
+                )
+            }
+        }
+        if (cameraPkgs.isNotEmpty()) {
+            // Allow ColorOS ApsService 4s to finish HDR/Night post-processing before stopping.
+            delay(CAMERA_POST_PROCESS_GRACE_MS)
+            val currentFg = resolveCurrentForegroundPackage()
+            if (currentFg != DevicePresets.OPLUS_CAMERA_PACKAGE) {
+                val result = engine.hibernate(cameraPkgs, ignoreRecentsAndAudioProtection = true)
+                if (result.succeeded.isNotEmpty()) {
+                    logStore.exec(
+                        tag = "SWIPE_CLOSE",
+                        message = "Auto-closed OnePlus Camera (ApsService) after 4s post-processing grace.",
+                        detail = result.succeeded.joinToString(", "),
+                    )
+                }
+            }
         }
     }
 
@@ -475,6 +501,10 @@ class RecentsSwipeMonitorService : Service() {
         private const val NO_USAGE_POLL_INTERVAL_MS = 2_500L
         private const val FALLBACK_POLL_INTERVAL_MS = 9_000L
         private const val TRAMPOLINE_DEBOUNCE_MS = 650L
+        private const val CAMERA_POST_PROCESS_GRACE_MS = 4_000L
+
+        @Volatile
+        private var isServiceRunning: Boolean = false
 
         fun shouldMonitor(settings: UserSettingsState): Boolean =
             settings.autoCloseSwipedRecents ||
@@ -509,7 +539,9 @@ class RecentsSwipeMonitorService : Service() {
             val intent = Intent(appCtx, RecentsSwipeMonitorService::class.java)
             runCatching {
                 if (enabled) {
-                    ContextCompat.startForegroundService(appCtx, intent)
+                    if (!isServiceRunning) {
+                        ContextCompat.startForegroundService(appCtx, intent)
+                    }
                 } else {
                     appCtx.stopService(intent)
                 }
