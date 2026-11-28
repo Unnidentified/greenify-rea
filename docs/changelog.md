@@ -4,6 +4,24 @@ All notable changes to **Greenify (`greenify-rea`)** are documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-11-28
+
+First stable `0.2.x` release graduating from the `0.2.0-beta` cycle.
+
+### Added
+- **Hardened Nap & Deep Freeze Strategies:** Added global and per-app **Hardened Nap** (`HardenedNapMode`: `Follow Global`, `Hardened Nap`, `Standard Nap`) applying stricter background AppOps (`RUN_ANY_IN_BACKGROUND`, `RUN_IN_BACKGROUND`, `START_FOREGROUND`, `RUN_USER_INITIATED_JOBS`, `SYSTEM_EXEMPT_FROM_POWER_RESTRICTIONS`) + `cmd activity make-uid-idle`, alongside **Deep Freeze** (`HibernationStrategy.DEEP_FREEZE` using `cmd app_hibernation set-state`).
+- **Device Presets:** Added one-tap **Google Play Store Freeze Preset** (`pm disable-user` / unfreeze) and **OnePlus Camera Nap Preset** (`com.oplus.camera` AppOps + `ApsService` stop) in Settings and hibernation command building.
+- **DroidSpaces UI Mode (`DroidSpacesShell`):** Added an optional 3-tab shell (**Home** summary dashboard, **Apps**, **Panel** control center) with a docked `DroidSpacesSlidingBottomBar` alongside the default 2-tab Liquid Glass interface.
+- **Sort Orders, Forest Muted Theme & Live Awake Polling:** Added `AppSortOrder` (`Awake First`, `Name A–Z`, `Most Wake-ups`, `Recently Napped`), per-app wake-up tracking toggle (`trackWakeups`), the **Forest Muted** (`ThemeMode.FOREST_MUTED`) palette, **Disable Scroll Bounce** toggle, and single-pass `queryStoppedStates()` / system-wide audio playback detection to keep Awake badges fresh automatically.
+
+### Changed
+- **Native Progressive Edge Blur & Dithered Organic Grain:** Upgraded to Compose `1.13.0-alpha03` (`composeBom = 2026.06.01`), AGP `9.3.1`, Gradle `9.5.0`, and `compileSdk 37.1`, replacing custom two-pass blur layers with `Modifier.progressiveEdgeBlur` (`BlurRadiusSpec.verticalGradient` + AGSL TPDF dithering + organic film grain across bright/medium blurred tones), plus a subtle `20.dp` dark fade along the top border edge of the docked bottom bar in DroidSpaces UI mode.
+- **Fresh-Install Defaults:** Set **Forest Muted** theme with **Monet Dynamic Color** disabled, **User + Awake** filters active, and **Disable Scroll Bounce** enabled by default.
+- **Scrolling & Touch Latency Optimization:** Added `@Immutable` annotations across UI and domain models, raised `AppIconCache` to `12 MiB` with synchronous cache-hit reads and IO icon prewarming, replaced per-row `Surface` / `FlowRow` chips with lightweight `Box` + `SinglePassBadgeWrap`, paused background awake polling while flinging, and memoized row and navigation callbacks.
+
+### Fixed
+- **Horizontal Blur Banding & Bottom Border Edge:** Eliminated 8-bit gradient quantization banding in both top and bottom progressive blurs via TPDF dithering, kept the bottom edge blur strictly along the container border, and halved scrolling frame jank and draw-command spikes at high refresh rates.
+
 ## [0.2.0-beta.3] - 2026-11-20
 
 ### Added

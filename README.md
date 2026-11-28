@@ -1,9 +1,9 @@
 # <img src="assets/icon.svg" width="85" height="85" align="absmiddle" alt="greenify-rea icon" /> greenify-rea
 
 [![Android CI](https://github.com/Unnidentified/greenify-rea/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Unnidentified/greenify-rea/actions/workflows/android-ci.yml)
-[![Latest Release](https://img.shields.io/github/v/release/Unnidentified/greenify-rea?include_prereleases)](https://github.com/Unnidentified/greenify-rea/releases)
+[![Latest Release](https://img.shields.io/github/v/release/Unnidentified/greenify-rea)](https://github.com/Unnidentified/greenify-rea/releases)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-![Android 12–16+](https://img.shields.io/badge/Android-12%E2%80%9316%2B-3DDC84)
+![Android 12–17+](https://img.shields.io/badge/Android-12%E2%80%9317%2B-3DDC84)
 
 Open-source Android app hibernation tool for Android 12+, built from scratch in Kotlin and Jetpack Compose. See [requirements](#requirements) first.
 
@@ -18,7 +18,7 @@ Grab the signed APK from [Releases](https://github.com/Unnidentified/greenify-re
 Old Android hibernation apps ran into two walls on modern Android versions:
 
 - **Slow kill loops:** Legacy tools fired separate `am force-stop` and per-PID `kill -9` commands in nested `O(N^2)` loops over Shizuku, locking up on large app lists.
-- **Modern API breakages:** Background `IntentService` calls, untyped foreground services, legacy `AlarmManager` wakeups, and Background Activity Launches all break on Android 12 through 16+.
+- **Modern API breakages:** Background `IntentService` calls, untyped foreground services, legacy `AlarmManager` wakeups, and Background Activity Launches all break on Android 12 through 17+.
 - **Missing media guards:** Stopping every background package blindly kills music players or apps you left open in Recents on purpose.
 - **Telemetry and dated UI:** Many older builds ship analytics SDKs and light-only preference screens.
 
@@ -28,28 +28,28 @@ Old Android hibernation apps ran into two walls on modern Android versions:
 
 | Part | What it does | Implementation notes |
 |---|---|---|
-| Command builder | Turns your app list and per-app rules into linear `O(N)` shell calls | `ShellCommandBuilder` emits `am force-stop --user` and `am set-standby-bucket --user`, skipping protected system packages and `EXEMPT` apps |
+| Command builder | Turns your app list and per-app rules into linear `O(N)` shell calls | `ShellCommandBuilder` emits `am force-stop --user`, `cmd activity make-uid-idle`, `cmd app_hibernation set-state` (Deep Freeze), and `am set-standby-bucket --user`, skipping protected system packages and `EXEMPT` apps |
 | Privilege backends | Executes batched commands over one channel | Runs via Shizuku (`ShizukuUserService` AIDL) or a single Root (`su`) shell session without spawning a new shell per app |
 | Recents & Audio guard | Keeps music and open Recents tasks alive during a nap | Reads `dumpsys activity recents`, `dumpsys media_session`, `dumpsys audio`, and `AudioManager` before building the stop list |
 | Recents swipe monitor | Closes swiped-away apps automatically | `RecentsSwipeMonitorService` compares `dumpsys activity recents` snapshots (gated by `UsageStatsManager` transitions and a 650ms trampoline debounce) |
-| AppOps & components | Cuts off wakeups without uninstalling apps | Uses `cmd appops` (`RUN_ANY_IN_BACKGROUND`, `WAKE_LOCK`, `START_FOREGROUND`, `SCHEDULE_EXACT_ALARM`) and `pm disable-user` / `pm enable` per component |
-| Wake-up tracker | Shows why an app woke back up | Correlates `UsageStatsManager` events and `ApplicationExitInfo` inside the per-app sheet and batch wake logs |
-| UI & graphics | Keeps scrolling responsive at 120–165Hz | Single-activity Compose UI (`Home` + `Settings`), AGSL RenderEffect blur/refraction with idle pass gating, `6 MiB` capped `AppIconCache`, and `FlowyBottomSheet` overlays |
+| AppOps, Hardened Nap & Presets | Cuts off background wakeups without uninstalling apps | Uses `cmd appops` (`RUN_ANY_IN_BACKGROUND`, `RUN_IN_BACKGROUND`, `WAKE_LOCK`, `START_FOREGROUND`, `RUN_USER_INITIATED_JOBS`, `SCHEDULE_EXACT_ALARM`), `pm disable-user` / `pm enable`, plus **Hardened Nap** and one-tap **Play Store Freeze** / **OnePlus Camera** presets |
+| Wake-up tracker & live state | Shows awake status in real time and why an app woke back up | Polls `FLAG_STOPPED` and active playback cleanly while correlating `UsageStatsManager` events and `ApplicationExitInfo` inside the per-app sheet and batch wake logs |
+| UI & graphics | Keeps scrolling responsive at 120–165Hz | Single-activity Compose `1.13` UI (`Apps` + `Settings`, or optional 3-tab `DroidSpaces UI`), native Compose `BlurRadiusSpec` progressive edge blur + AGSL TPDF-dithered grain, `@Immutable` state models, synchronous `12 MiB` `AppIconCache`, and `FlowyBottomSheet` overlays |
 
 ### Per-app rules and Recents swipe-close
 
-Tapping any app opens an in-window drawer (`FlowyBottomSheet`) with three tabs (`Adjustments`, `Wake Services`, `Wake Logs`). Inside Adjustments you can pick a hibernation mode (`Global Default`, `Deep Force-Stop`, `Shallow Standby`, `Exempt`), override Recents/Audio protection, set **Auto-Close on Recents Swipe** (`Follow Global`, `Auto-Close on Swipe`, `Never Auto-Close`), change the Standby Bucket immediately, or toggle AppOps wake-up cut-offs.
+By default, the **Apps** screen opens filtered to **User** + **Awake** sorted **Awake First** (with **Name A–Z**, **Most Wake-ups**, and **Recently Napped** sort options). Tapping any app opens an in-window drawer (`FlowyBottomSheet`) with three tabs (`Adjustments`, `Wake Services`, `Wake Logs`). Inside Adjustments you can pick a hibernation mode (`Global Default`, `Deep Force-Stop`, `Shallow Standby`, `Deep Freeze (Clears Cache)`, `Exempt`), toggle **Hardened Nap** (`Follow Global`, `Hardened Nap`, `Standard Nap`) and wake-up tracking, override Recents/Audio protection, set **Auto-Close on Recents Swipe** (`Follow Global`, `Auto-Close on Swipe`, `Never Auto-Close`), change the Standby Bucket immediately, or toggle AppOps wake-up cut-offs.
 
 Because `RecentsSwipeMonitorService.shouldMonitor` checks both the global switch and every per-app rule, setting even one app to **Auto-Close on Swipe** keeps the lightweight monitor active on boot and after app updates while ignoring everything else.
 
-Long-pressing an app or tapping the checklist icon enters **Batch Selector** mode for multi-app hibernation, policy overrides, AppOps edits, and category component cut-offs.
+Long-pressing an app or tapping the checklist icon enters **Batch Selector** mode for multi-app hibernation, policy overrides, AppOps edits, and category component cut-offs. You can also switch to the docked **DroidSpaces UI** shell (**Home**, **Apps**, **Panel**) in **Settings → Appearance**, complete with a `20.dp` dark progressive edge fade along the top border of the bottom bar.
 
 ## Requirements
 
 | Requirement | Why |
 |---|---|
-| Android 12 or newer (`minSdk 31`, `targetSdk 36`) | Required for modern `ApplicationExitInfo`, splash screen attributes, Standby Buckets, and AGSL shaders (Android 13+ for runtime glass refraction) |
-| Shizuku **or** Root (`su`) | Non-root mode can inspect apps and open system App Info pages, while silent force-stop, Standby Buckets, AppOps, and component disabling require [Shizuku](https://shizuku.rikka.app/) or root (`su` via KernelSU, SukiSU-Nova, Magisk, or APatch) |
+| Android 12 or newer (`minSdk 31`, `targetSdk 36`, `compileSdk 37.1`) | Required for modern `ApplicationExitInfo`, splash screen attributes, Standby Buckets, AGSL shaders (Android 13+), and Compose progressive edge blur |
+| Shizuku **or** Root (`su`) | Non-root mode can inspect apps and open system App Info pages, while silent force-stop, Standby Buckets, Deep Freeze, AppOps, and component disabling require [Shizuku](https://shizuku.rikka.app/) or root (`su` via KernelSU, SukiSU-Nova, Magisk, or APatch) |
 | Usage Access (optional) | Needed for wake-up history attribution and screen-awake usage gating inside `RecentsSwipeMonitorService` |
 | Notifications (optional) | Lets the **Quick Action** notification and **Recents Swipe Auto-Close** foreground service post their status |
 
@@ -57,7 +57,7 @@ Both Shizuku and Root can be authorized at the same time. Switch between `Auto`,
 
 ## Building locally
 
-You need **JDK 21** and Android SDK (`platforms;android-36`, `build-tools;36.0.0`).
+You need **JDK 21** and Android SDK (`platforms;android-37.1`, `build-tools;37.0.0`) with Gradle `9.5.0` (included via wrapper).
 
 ```bash
 git clone https://github.com/Unnidentified/greenify-rea.git
@@ -76,12 +76,13 @@ cd greenify-rea
 app/src/main/java/com/greenify/reborn/
 ├── data/            # Preferences, JSON backup/export, Raw Engine Log store, app repository
 ├── engine/          # Shizuku, Root, Recents/Audio detection, swipe monitor, WorkManager, Quick Tile
-├── model/           # Domain models (AppEntry, AppFilterChip, PerAppPolicy, SwipeCloseMode, AppOpRestriction)
+├── model/           # Domain models (AppEntry, AppFilterChip, AppSortOrder, PerAppPolicy, SwipeCloseMode)
 └── ui/
-    ├── components/  # Splash overlay, custom switches, Liquid Glass bottom bar, acrylic status blur, flowy sheets
-    ├── home/        # Stackable filters, quick Nap button, batch selector, per-app & batch adjustment sheets
-    ├── settings/    # Dual privileges, Working Mode, theme & Menu Bar Tint, Raw Engine Logs viewer
-    └── theme/       # Seven themes (Follow System default, Forest Dark, Sage Light, Mist Light, Midnight Dark, Light, Dark)
+    ├── components/  # Splash overlay, custom switches, Liquid Glass bottom bar, native progressive edge blur + grain, flowy sheets
+    ├── droidspaces/ # Optional 3-tab DroidSpaces UI shell (Home dashboard, Apps, Panel, docked sliding bottom bar)
+    ├── home/        # Stackable filters, sort menu, quick Nap button, batch selector, per-app & batch adjustment sheets
+    ├── settings/    # Dual privileges, Hardened Nap, device presets, Working Mode, theme & appearance toggles, Raw Engine Logs viewer
+    └── theme/       # Eight themes (Forest Muted default, Follow System, Forest Dark, Sage Light, Mist Light, Midnight Dark, Light, Dark)
 docs/                # Lowercase docs (changelog, contributing, notice, security)
 ```
 

@@ -5,7 +5,7 @@ Thank you for contributing to **Greenify (`greenify-rea`)**.
 ## Development Setup
 
 1. **JDK:** Java 21 (Temurin / OpenJDK 21)
-2. **Android SDK:** Compile SDK 36, Build Tools 36.0.0, Min SDK 31 (Android 12+)
+2. **Android SDK & Gradle:** Compile SDK 37 (`compileSdkMinor = 1`), Build Tools 37.0.0, Target SDK 36, Min SDK 31 (Android 12+), Gradle 9.5.0, AGP 9.3.1
 3. **Build & Test:**
    ```bash
    ./gradlew testDebugUnitTest lintDebug assembleDebug
@@ -17,7 +17,7 @@ Thank you for contributing to **Greenify (`greenify-rea`)**.
 - Never add analytics, crash telemetry SDKs, ad SDKs, or signature-spoofing wrappers.
 - Keep privileged operations (`Shizuku` / `Root`) isolated behind `HibernationBackend`, `ShellCommandBuilder`, and repository interfaces so command building stays unit-testable.
 - Never commit keystores, local SDK paths (`local.properties`), or decompiled third-party binaries.
-- Target Android 12–16+ compatibility: avoid deprecated `PreferenceActivity`, `IntentService`, `AsyncTask`, and Background Activity Launches from `BroadcastReceiver`.
+- Target Android 12–17+ compatibility: avoid deprecated `PreferenceActivity`, `IntentService`, `AsyncTask`, and Background Activity Launches from `BroadcastReceiver`.
 - Keep all files under `docs/` using lowercase markdown filenames (`changelog.md`, `contributing.md`, `notice.md`, `security.md`).
 
 ## Pull Requests
