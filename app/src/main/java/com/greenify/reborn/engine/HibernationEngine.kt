@@ -1,5 +1,6 @@
 package com.greenify.reborn.engine
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
@@ -18,6 +19,7 @@ import com.greenify.reborn.model.HibernationBatchResult
 import com.greenify.reborn.model.HibernationEvent
 import com.greenify.reborn.model.LiveRuntimeSignals
 import com.greenify.reborn.model.ResolvedBackend
+import com.greenify.reborn.model.StandbyBlocker
 import com.greenify.reborn.model.StandbyBucket
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -242,6 +244,8 @@ class HibernationEngine(
     data class StandbyBucketApplyResult(
         val requested: StandbyBucket,
         val verifiedBuckets: Map<String, StandbyBucket>,
+        val clearedBlockers: Map<String, List<StandbyBlocker>> = emptyMap(),
+        val remainingBlockers: Map<String, List<StandbyBlocker>> = emptyMap(),
     )
 
     suspend fun setStandbyBucket(
@@ -277,30 +281,191 @@ class HibernationEngine(
             return@withContext Result.failure(IllegalStateException("$failures command(s) failed"))
         }
 
-        // Verify actual bucket committed by AppStandbyController; retry once if restricted/rare lagged.
+        // Verify actual bucket committed by AppStandbyController.
         var verified = readStandbyBuckets(env.resolvedBackend, sanitized, userId)
-        val mismatched = sanitized.filter { pkg -> verified[pkg] != bucket }
-        if (mismatched.isNotEmpty() && (bucket == StandbyBucket.RESTRICTED || bucket == StandbyBucket.RARE)) {
-            delay(140L)
-            val retryCmds = mismatched.flatMap { pkg ->
-                listOf(
-                    "cmd activity make-uid-idle --user $userId $pkg",
-                    "am set-standby-bucket --user $userId $pkg ${bucket.shellArg}",
-                )
+        val initialMismatched = sanitized.filter { pkg -> verified[pkg] != bucket }
+        val clearedByPkg = linkedMapOf<String, List<StandbyBlocker>>()
+        val remainingByPkg = linkedMapOf<String, List<StandbyBlocker>>()
+
+        if (initialMismatched.isNotEmpty() && (bucket == StandbyBucket.RESTRICTED || bucket == StandbyBucket.RARE)) {
+            val diagnosed = inspectStandbyBlockersBatch(env.resolvedBackend, initialMismatched, verified, userId)
+            val unblockCmds = mutableListOf<String>()
+            val attemptedRemediation = linkedMapOf<String, List<StandbyBlocker>>()
+            for (pkg in initialMismatched) {
+                val pkgBlockers = diagnosed[pkg].orEmpty()
+                val remediable = pkgBlockers.filter { it.isRemediable }
+                if (remediable.isNotEmpty()) {
+                    val clearCmds = ShellCommandBuilder.buildStandbyBlockerClearCommands(
+                        packageName = pkg,
+                        blockers = remediable,
+                        targetBucket = bucket,
+                        userId = userId,
+                    )
+                    if (clearCmds.isNotEmpty()) {
+                        attemptedRemediation[pkg] = remediable
+                        unblockCmds += clearCmds
+                        unblockCmds += "cmd activity make-uid-idle --user $userId $pkg"
+                        unblockCmds += "am set-standby-bucket --user $userId $pkg ${bucket.shellArg}"
+                    }
+                }
             }
-            executeRaw(env.resolvedBackend, retryCmds)
-            verified = verified + readStandbyBuckets(env.resolvedBackend, mismatched, userId)
+            if (unblockCmds.isNotEmpty()) {
+                executeRaw(env.resolvedBackend, unblockCmds)
+                verified = verified + readStandbyBuckets(env.resolvedBackend, attemptedRemediation.keys.toList(), userId)
+            }
+
+            // Retry once after settle for packages that may only have needed idle timing.
+            val retryCandidates = sanitized.filter { pkg ->
+                verified[pkg] != bucket && diagnosed[pkg].orEmpty().none { !it.isRemediable }
+            }
+            if (retryCandidates.isNotEmpty()) {
+                delay(140L)
+                val retryCmds = retryCandidates.flatMap { pkg ->
+                    listOf(
+                        "cmd activity make-uid-idle --user $userId $pkg",
+                        "am set-standby-bucket --user $userId $pkg ${bucket.shellArg}",
+                    )
+                }
+                executeRaw(env.resolvedBackend, retryCmds)
+                verified = verified + readStandbyBuckets(env.resolvedBackend, retryCandidates, userId)
+            }
+
+            val finalMismatched = sanitized.filter { pkg -> verified[pkg] != bucket }
+            val rechecked = if (finalMismatched.isNotEmpty()) {
+                inspectStandbyBlockersBatch(env.resolvedBackend, finalMismatched, verified, userId)
+            } else {
+                emptyMap()
+            }
+            for ((pkg, attempted) in attemptedRemediation) {
+                val stillPresent = rechecked[pkg].orEmpty().toSet()
+                val cleared = attempted.filterNot { it in stillPresent }
+                if (cleared.isNotEmpty()) {
+                    clearedByPkg[pkg] = cleared
+                }
+            }
+            for (pkg in finalMismatched) {
+                val remaining = rechecked[pkg].orEmpty()
+                if (remaining.isNotEmpty()) {
+                    remainingByPkg[pkg] = remaining
+                }
+            }
         }
 
         val detail = sanitized.joinToString("\n") { pkg ->
-            "$pkg -> ${verified[pkg]?.label ?: "Unknown"} (requested: ${bucket.label})"
+            val actualLabel = verified[pkg]?.label ?: "Unknown"
+            val clearedSuffix = clearedByPkg[pkg]?.joinToString { it.shortLabel }?.let { " | cleared: $it" }.orEmpty()
+            val blockedSuffix = remainingByPkg[pkg]?.joinToString { it.shortLabel }?.let { " | OS lock: $it" }.orEmpty()
+            "$pkg -> $actualLabel (requested: ${bucket.label}$clearedSuffix$blockedSuffix)"
         }
         logStore.exec(
             env.resolvedBackend.displayName,
             "Standby bucket '${bucket.label}' on ${sanitized.size} app(s)",
             detail,
         )
-        Result.success(StandbyBucketApplyResult(requested = bucket, verifiedBuckets = verified))
+        Result.success(
+            StandbyBucketApplyResult(
+                requested = bucket,
+                verifiedBuckets = verified,
+                clearedBlockers = clearedByPkg,
+                remainingBlockers = remainingByPkg,
+            ),
+        )
+    }
+
+    suspend fun inspectStandbyBlockers(
+        packageName: String,
+        reportedBucket: StandbyBucket,
+    ): List<StandbyBlocker> = withContext(Dispatchers.IO) {
+        val safe = ShellCommandBuilder.sanitizePackages(listOf(packageName)).firstOrNull()
+            ?: return@withContext emptyList()
+        val settings = preferences.state.value
+        val env = repository.inspectEnvironment(
+            preferredMode = settings.workingMode,
+            previousRootVerified = settings.rootVerifiedPreviously,
+        )
+        if (env.resolvedBackend == ResolvedBackend.NON_ROOT) return@withContext emptyList()
+        val userId = Process.myUserHandle().hashCode()
+        inspectStandbyBlockersBatch(
+            backend = env.resolvedBackend,
+            packages = listOf(safe),
+            reportedBuckets = mapOf(safe to reportedBucket),
+            userId = userId,
+        )[safe].orEmpty()
+    }
+
+    private suspend fun inspectStandbyBlockersBatch(
+        backend: ResolvedBackend,
+        packages: List<String>,
+        reportedBuckets: Map<String, StandbyBucket>,
+        userId: Int,
+    ): Map<String, List<StandbyBlocker>> {
+        if (packages.isEmpty()) return emptyMap()
+        val includeWidgets = packages.any { reportedBuckets[it] == StandbyBucket.ACTIVE }
+        val cmds = mutableListOf<String>()
+        cmds += "cmd deviceidle whitelist"
+        if (includeWidgets) {
+            cmds += "dumpsys appwidget | sed -n '/^Widgets:/,/^Hosts:/p'"
+        }
+        for (pkg in packages) {
+            cmds += "cmd appops get --user $userId $pkg"
+        }
+        val lines = executeRaw(backend, cmds)
+        var cursor = 0
+        val whitelistOutput = lines.getOrNull(cursor++)?.output.orEmpty()
+        val userWhitelisted = ShellCommandBuilder.parseUserDozeWhitelistedPackages(whitelistOutput)
+        val systemWhitelisted = ShellCommandBuilder.parseSystemDozeWhitelistedPackages(whitelistOutput)
+        val boundWidgetPkgs = if (includeWidgets) {
+            val widgetOutput = lines.getOrNull(cursor++)?.output.orEmpty()
+            ShellCommandBuilder.parseBoundWidgetPackages(widgetOutput)
+        } else {
+            emptySet()
+        }
+
+        val result = linkedMapOf<String, List<StandbyBlocker>>()
+        for (pkg in packages) {
+            val opsDump = lines.getOrNull(cursor++)?.output.orEmpty()
+            val inspection = resolvePackageBucketInspection(pkg)
+            val appOpsModes = ShellCommandBuilder.parseAppOpsModes(opsDump)
+            val reported = reportedBuckets[pkg] ?: StandbyBucket.UNKNOWN
+            val blockers = ShellCommandBuilder.detectStandbyBlockers(
+                inspection = inspection,
+                appOpsModes = appOpsModes,
+                inUserDozeWhitelist = pkg in userWhitelisted,
+                inSystemDozeWhitelist = pkg in systemWhitelisted,
+                inBoundWidgets = pkg in boundWidgetPkgs,
+                reportedBucket = reported,
+            )
+            if (blockers.isNotEmpty()) {
+                result[pkg] = blockers
+            }
+        }
+        return result
+    }
+
+    private fun resolvePackageBucketInspection(packageName: String): PackageBucketInspection {
+        val pm = context.packageManager
+        val bgGranted = pm.checkPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION, packageName) ==
+            PackageManager.PERMISSION_GRANTED
+        val exactAlarmGranted = pm.checkPermission("android.permission.USE_EXACT_ALARM", packageName) ==
+            PackageManager.PERMISSION_GRANTED
+        var isSystem = false
+        var targetSdk = 34
+        runCatching {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getApplicationInfo(packageName, 0)
+            }
+            isSystem = (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+            targetSdk = info.targetSdkVersion
+        }
+        return PackageBucketInspection(
+            backgroundLocationGranted = bgGranted,
+            useExactAlarmGranted = exactAlarmGranted,
+            isSystemPackage = isSystem,
+            targetSdk = targetSdk,
+        )
     }
 
     private suspend fun readStandbyBuckets(
@@ -613,7 +778,7 @@ class HibernationEngine(
                     exitCodes[idx] = code
                     currentIdx = (idx + 1).coerceAtMost(commands.lastIndex)
                 }
-            } else if (currentIdx in buckets.indices && buckets[currentIdx].length < 8_000) {
+            } else if (currentIdx in buckets.indices && buckets[currentIdx].length < 64_000) {
                 if (buckets[currentIdx].isNotEmpty()) buckets[currentIdx].append('\n')
                 buckets[currentIdx].append(line)
             }

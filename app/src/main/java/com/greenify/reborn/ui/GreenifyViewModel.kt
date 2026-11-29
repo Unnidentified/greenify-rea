@@ -29,6 +29,7 @@ import com.greenify.reborn.model.LiveRuntimeSignals
 import com.greenify.reborn.model.PerAppPolicy
 import com.greenify.reborn.model.RecentsProtection
 import com.greenify.reborn.model.ResolvedBackend
+import com.greenify.reborn.model.StandbyBlocker
 import com.greenify.reborn.model.StandbyBucket
 import com.greenify.reborn.model.SwipeCloseMode
 import com.greenify.reborn.model.ThemeMode
@@ -210,6 +211,7 @@ data class MainUiState(
 data class AppDetailsUiState(
     val components: List<AppComponentInfo> = emptyList(),
     val appOps: Map<AppOpRestriction, Boolean> = emptyMap(),
+    val standbyBlockers: List<StandbyBlocker> = emptyList(),
     val isLoading: Boolean = false,
 )
 
@@ -596,16 +598,27 @@ class GreenifyViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             coroutineScope {
+                val appEntry = _uiState.value.allApps.find { it.packageName == packageName }
+                val shouldCheckBlockers = appEntry != null &&
+                    appEntry.policy.targetBucket != null &&
+                    appEntry.policy.targetBucket != appEntry.standbyBucket
                 val componentsDeferred = async { repository.loadAppComponents(packageName) }
                 val appOpsDeferred = async { engine.readAppOps(packageName) }
+                val blockersDeferred = if (shouldCheckBlockers) {
+                    async { engine.inspectStandbyBlockers(packageName, appEntry.standbyBucket) }
+                } else {
+                    null
+                }
                 val components = componentsDeferred.await()
                 val appOps = appOpsDeferred.await()
+                val standbyBlockers = blockersDeferred?.await().orEmpty()
                 // Avoid heavy recomposition mid-way through the drawer open spring.
                 val remaining = 320L - (SystemClock.elapsedRealtime() - startedAtMs)
                 if (remaining > 0L) kotlinx.coroutines.delay(remaining)
                 _appDetailsState.value = AppDetailsUiState(
                     components = components,
                     appOps = appOps,
+                    standbyBlockers = standbyBlockers,
                     isLoading = false,
                 )
             }
@@ -670,20 +683,37 @@ class GreenifyViewModel(application: Application) : AndroidViewModel(application
                             current.copy(allApps = updatedApps)
                         }
                     }
+                    if (packages.size == 1) {
+                        val pkg = packages.first()
+                        val remaining = applyResult.remainingBlockers[pkg].orEmpty()
+                        val refreshedOps = engine.readAppOps(pkg)
+                        _appDetailsState.update { it.copy(standbyBlockers = remaining, appOps = refreshedOps) }
+                    }
                     val mismatched = packages.mapNotNull { pkg ->
                         val actual = verified[pkg]
-                        if (actual != null && actual != bucket) actual else null
+                        if (actual != null && actual != bucket) pkg to actual else null
                     }
                     if (mismatched.isEmpty()) {
-                        _events.tryEmit("Set standby bucket to ${bucket.label} for ${packages.size} app(s).")
+                        val clearedLabels = applyResult.clearedBlockers.values
+                            .flatten()
+                            .distinct()
+                            .joinToString(", ") { it.shortLabel }
+                        val clearedNote = if (clearedLabels.isNotEmpty()) {
+                            " (cleared OS lock: $clearedLabels)"
+                        } else {
+                            ""
+                        }
+                        _events.tryEmit("Set standby bucket to ${bucket.label} for ${packages.size} app(s)$clearedNote.")
                     } else if (packages.size == 1) {
-                        val actual = mismatched.first()
+                        val (pkg, actual) = mismatched.first()
+                        val blockers = applyResult.remainingBlockers[pkg].orEmpty()
+                        val lockReason = blockers.firstOrNull()?.detailLabel ?: "OS floor"
                         _events.tryEmit(
-                            "Saved ${bucket.label} rule, but Android/ROM kept app in ${actual.label} (OS floor).",
+                            "Saved ${bucket.label} rule, but Android keeps app in ${actual.label}: $lockReason.",
                         )
                     } else {
                         _events.tryEmit(
-                            "Applied ${bucket.label} rule (${packages.size - mismatched.size}/${packages.size} reached ${bucket.label}; others floored by OS).",
+                            "Applied ${bucket.label} rule (${packages.size - mismatched.size}/${packages.size} reached ${bucket.label}; others locked by OS).",
                         )
                     }
                     refreshAll()

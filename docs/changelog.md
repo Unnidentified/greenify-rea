@@ -4,6 +4,18 @@ All notable changes to **Greenify (`greenify-rea`)** are documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-11-30
+
+### Added
+- **Standby Bucket OS Blocker Auto-Remediation & Lock Diagnostics (`StandbyBlocker`):** Automatically detects Android `AppStandbyController.getAppMinBucket` locks when `Restricted`/`Rare` gets clamped by the OS, clears revocable locks (`ACCESS_BACKGROUND_LOCATION` via `pm revoke` keeping foreground location intact, `SYSTEM_EXEMPT_FROM_POWER_RESTRICTIONS`, legacy `SCHEDULE_EXACT_ALARM`, and user Doze allowlist via `cmd deviceidle whitelist -<pkg>`), and surfaces exact non-revocable lock reasons (`USE_EXACT_ALARM`, bound home-screen widgets, system/OEM package floors, system Doze allowlist) in both toast notifications and `AppDetailSheet`.
+- **Developer & Agent Handoff (`docs/handoff.md`):** Added complete architecture map, toolchain invariants, verification commands, and open follow-ups.
+
+### Changed
+- **Documentation Sync:** Updated [README.md](../README.md), [docs/contributing.md](contributing.md), and the GitHub bug report template to match the `v0.2.1`+ 3-tab shell, top-bar Moon Nap button, and backend abstractions.
+
+### Fixed
+- **Standby Bucket `Restricted` Clamping on Location/Power-Allowlisted Apps:** Apps such as Moovit (`com.tranzmate`) that hold background location (*Allow all the time*) now transition cleanly to `Restricted (45)` on tap instead of silently bouncing back to `Frequent (30)`, and expanded `runInWarmRootSessionLocked` output buffering to `64_000` chars so multi-line dumps never clip trailing sections.
+
 ## [0.2.1] - 2026-11-29
 
 ### Added

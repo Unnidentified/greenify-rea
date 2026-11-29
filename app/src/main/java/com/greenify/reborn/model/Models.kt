@@ -53,6 +53,53 @@ enum class StandbyBucket(val label: String, val shellArg: String?) {
     }
 }
 
+enum class StandbyBlocker(
+    val shortLabel: String,
+    val detailLabel: String,
+    val isRemediable: Boolean,
+) {
+    BACKGROUND_LOCATION(
+        shortLabel = "Background Location",
+        detailLabel = "Background Location ('Always') keeps Android at Frequent",
+        isRemediable = true,
+    ),
+    SYSTEM_POWER_EXEMPTION(
+        shortLabel = "Power Exemption AppOp",
+        detailLabel = "SYSTEM_EXEMPT_FROM_POWER_RESTRICTIONS AppOp keeps app Exempted",
+        isRemediable = true,
+    ),
+    EXACT_ALARM_APPOP(
+        shortLabel = "Schedule Exact Alarm",
+        detailLabel = "SCHEDULE_EXACT_ALARM AppOp elevates bucket to Working Set",
+        isRemediable = true,
+    ),
+    USER_DOZE_WHITELIST(
+        shortLabel = "Unrestricted Battery",
+        detailLabel = "Battery optimization is set to Unrestricted (user Doze allowlist)",
+        isRemediable = true,
+    ),
+    USE_EXACT_ALARM_PERMISSION(
+        shortLabel = "USE_EXACT_ALARM",
+        detailLabel = "Holds non-revocable USE_EXACT_ALARM install permission (Android locks to Working Set)",
+        isRemediable = false,
+    ),
+    SYSTEM_DOZE_WHITELIST(
+        shortLabel = "System Doze Allowlist",
+        detailLabel = "System Doze allowlist locks app to Exempted",
+        isRemediable = false,
+    ),
+    SYSTEM_APP_FLOOR(
+        shortLabel = "System / OEM Floor",
+        detailLabel = "System or OEM ROM policy locks this package's minimum bucket",
+        isRemediable = false,
+    ),
+    BOUND_WIDGET(
+        shortLabel = "Pinned Widget",
+        detailLabel = "Active bound home-screen widget locks app to Active",
+        isRemediable = false,
+    ),
+}
+
 enum class AppFilterChip(val label: String) {
     COLLECTED("Collected"),
     USER("User"),

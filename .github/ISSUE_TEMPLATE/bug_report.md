@@ -16,8 +16,8 @@ body:
       label: Working Mode
       options:
         - Shizuku
-        - Root (Magisk / KernelSU / APatch)
-        - Non-Root / Accessibility
+        - Root (su via Magisk / KernelSU / SukiSU-Nova / APatch)
+        - Non-Root
         - Auto
     validations:
       required: true

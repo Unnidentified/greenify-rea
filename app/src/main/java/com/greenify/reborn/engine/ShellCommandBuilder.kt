@@ -6,11 +6,19 @@ import com.greenify.reborn.model.HardenedNapMode
 import com.greenify.reborn.model.HibernationStrategy
 import com.greenify.reborn.model.PerAppPolicy
 import com.greenify.reborn.model.RecentsProtection
+import com.greenify.reborn.model.StandbyBlocker
 import com.greenify.reborn.model.StandbyBucket
 
 data class ProtectionFilterResult(
     val eligiblePackages: List<String>,
     val skippedReasons: Map<String, String>,
+)
+
+data class PackageBucketInspection(
+    val backgroundLocationGranted: Boolean = false,
+    val useExactAlarmGranted: Boolean = false,
+    val isSystemPackage: Boolean = false,
+    val targetSdk: Int = 34,
 )
 
 /**
@@ -40,6 +48,8 @@ object ShellCommandBuilder {
     private val MEDIA_STATE_REGEX = Regex("""state=PlaybackState\s*\{state=(\d+)""")
     private val AUDIO_PKG_REGEX = Regex("""(?:pkg|package)[=:]\s*([a-zA-Z0-9_.]+)""")
     private val APPOP_LINE_REGEX = Regex("""^\s*([A-Z0-9_]+):\s*(allow|ignore|deny|default|foreground)\b""")
+    private val TARGET_SDK_REGEX = Regex("""\btargetSdk=(\d+)\b""")
+    private val WIDGET_PROVIDER_CMP_REGEX = Regex("""cmp:ComponentInfo\{([a-zA-Z0-9_.]+)/""")
 
     fun sanitizePackages(packages: Iterable<String>): List<String> =
         packages.asSequence()
@@ -490,5 +500,144 @@ object ShellCommandBuilder {
             modes[op] = mode
         }
         return modes
+    }
+
+    fun parseUserDozeWhitelistedPackages(whitelistOutput: String): Set<String> =
+        parseWhitelistLines(whitelistOutput, setOf("user", "user-excidle"))
+
+    fun parseSystemDozeWhitelistedPackages(whitelistOutput: String): Set<String> =
+        parseWhitelistLines(whitelistOutput, setOf("system", "system-excidle"))
+
+    private fun parseWhitelistLines(output: String, prefixes: Set<String>): Set<String> {
+        if (output.isBlank()) return emptySet()
+        val pkgs = linkedSetOf<String>()
+        for (line in output.lineSequence()) {
+            val parts = line.trim().split(',')
+            if (parts.size < 2) continue
+            if (parts[0] !in prefixes) continue
+            val pkg = parts[1].trim()
+            if (SAFE_PACKAGE_REGEX.matches(pkg)) pkgs += pkg
+        }
+        return pkgs
+    }
+
+    /**
+     * Parses actively bound widget provider packages from `dumpsys appwidget`'s `Widgets:` section
+     * (ignoring declared-but-unbound entries in `Providers:`).
+     */
+    fun parseBoundWidgetPackages(dumpsysAppWidgetOutput: String): Set<String> {
+        if (dumpsysAppWidgetOutput.isBlank()) return emptySet()
+        val pkgs = linkedSetOf<String>()
+        var inWidgetsSection = false
+        for (line in dumpsysAppWidgetOutput.lineSequence()) {
+            val trimmed = line.trim()
+            when {
+                trimmed == "Widgets:" -> inWidgetsSection = true
+                inWidgetsSection && (trimmed == "Hosts:" || trimmed == "Grants:" || trimmed == "Providers:") -> break
+                inWidgetsSection && trimmed.contains("provider=ProviderId{") -> {
+                    WIDGET_PROVIDER_CMP_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { pkg ->
+                        if (SAFE_PACKAGE_REGEX.matches(pkg)) pkgs += pkg
+                    }
+                }
+            }
+        }
+        return pkgs
+    }
+
+    fun parsePackageBucketInspection(dumpsysPackageOutput: String): PackageBucketInspection {
+        if (dumpsysPackageOutput.isBlank()) return PackageBucketInspection()
+        var bgLocationGranted = false
+        var useExactAlarmGranted = false
+        var isSystem = false
+        var targetSdk = 34
+        for (line in dumpsysPackageOutput.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.contains("android.permission.ACCESS_BACKGROUND_LOCATION: granted=true")) {
+                bgLocationGranted = true
+            }
+            if (trimmed.contains("android.permission.USE_EXACT_ALARM: granted=true")) {
+                useExactAlarmGranted = true
+            }
+            if ((trimmed.startsWith("flags=[") || trimmed.startsWith("pkgFlags=[")) &&
+                (trimmed.contains(" SYSTEM") || trimmed.contains(" UPDATED_SYSTEM_APP"))
+            ) {
+                isSystem = true
+            }
+            TARGET_SDK_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { parsed ->
+                targetSdk = parsed
+            }
+        }
+        return PackageBucketInspection(
+            backgroundLocationGranted = bgLocationGranted,
+            useExactAlarmGranted = useExactAlarmGranted,
+            isSystemPackage = isSystem,
+            targetSdk = targetSdk,
+        )
+    }
+
+    fun detectStandbyBlockers(
+        inspection: PackageBucketInspection,
+        appOpsModes: Map<String, String>,
+        inUserDozeWhitelist: Boolean,
+        inSystemDozeWhitelist: Boolean,
+        inBoundWidgets: Boolean,
+        reportedBucket: StandbyBucket,
+    ): List<StandbyBlocker> {
+        val blockers = mutableListOf<StandbyBlocker>()
+        if (inspection.backgroundLocationGranted) {
+            blockers += StandbyBlocker.BACKGROUND_LOCATION
+        }
+        if (appOpsModes["SYSTEM_EXEMPT_FROM_POWER_RESTRICTIONS"] == "allow") {
+            blockers += StandbyBlocker.SYSTEM_POWER_EXEMPTION
+        }
+        val exactAlarmMode = appOpsModes["SCHEDULE_EXACT_ALARM"]
+        val legacyExactAlarmActive = (inspection.targetSdk < 34 || reportedBucket == StandbyBucket.WORKING_SET) &&
+            (exactAlarmMode == "allow" || exactAlarmMode == "default")
+        if (legacyExactAlarmActive && !inspection.useExactAlarmGranted) {
+            blockers += StandbyBlocker.EXACT_ALARM_APPOP
+        }
+        if (inUserDozeWhitelist) {
+            blockers += StandbyBlocker.USER_DOZE_WHITELIST
+        }
+        if (inspection.useExactAlarmGranted) {
+            blockers += StandbyBlocker.USE_EXACT_ALARM_PERMISSION
+        }
+        if (inSystemDozeWhitelist) {
+            blockers += StandbyBlocker.SYSTEM_DOZE_WHITELIST
+        }
+        if (inBoundWidgets) {
+            blockers += StandbyBlocker.BOUND_WIDGET
+        }
+        if (inspection.isSystemPackage &&
+            (reportedBucket == StandbyBucket.EXEMPTED || reportedBucket == StandbyBucket.ACTIVE)
+        ) {
+            blockers += StandbyBlocker.SYSTEM_APP_FLOOR
+        }
+        return blockers
+    }
+
+    fun buildStandbyBlockerClearCommands(
+        packageName: String,
+        blockers: Iterable<StandbyBlocker>,
+        targetBucket: StandbyBucket,
+        userId: Int = 0,
+    ): List<String> {
+        if (targetBucket != StandbyBucket.RESTRICTED && targetBucket != StandbyBucket.RARE) {
+            return emptyList()
+        }
+        val pkg = sanitizePackages(listOf(packageName)).firstOrNull() ?: return emptyList()
+        return blockers.mapNotNull { blocker ->
+            when (blocker) {
+                StandbyBlocker.BACKGROUND_LOCATION ->
+                    "pm revoke --user $userId $pkg android.permission.ACCESS_BACKGROUND_LOCATION"
+                StandbyBlocker.SYSTEM_POWER_EXEMPTION ->
+                    "cmd appops set --user $userId $pkg SYSTEM_EXEMPT_FROM_POWER_RESTRICTIONS ignore"
+                StandbyBlocker.EXACT_ALARM_APPOP ->
+                    "cmd appops set --user $userId $pkg SCHEDULE_EXACT_ALARM ignore"
+                StandbyBlocker.USER_DOZE_WHITELIST ->
+                    "cmd deviceidle whitelist -$pkg"
+                else -> null
+            }
+        }.distinct()
     }
 }

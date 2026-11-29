@@ -14,6 +14,7 @@ import com.greenify.reborn.model.HibernationStrategy
 import com.greenify.reborn.model.PerAppPolicy
 import com.greenify.reborn.model.RecentsProtection
 import com.greenify.reborn.model.ResolvedBackend
+import com.greenify.reborn.model.StandbyBlocker
 import com.greenify.reborn.model.StandbyBucket
 import com.greenify.reborn.model.SwipeCloseMode
 import com.greenify.reborn.model.ThemeMode
@@ -486,5 +487,109 @@ class ShellCommandBuilderTest {
             excludedPackages = setOf("com.launcher.home"),
         )
         assertTrue(removed.isEmpty())
+    }
+
+    @Test
+    fun `standby blocker parsers detect background location, exact alarms, whitelist, and bound widgets accurately`() {
+        val whitelistDump = """
+            system,com.google.android.gms,10365
+            user,com.whatsapp,10455
+            user-excidle,com.example.chat,10500
+        """.trimIndent()
+        assertEquals(
+            setOf("com.whatsapp", "com.example.chat"),
+            ShellCommandBuilder.parseUserDozeWhitelistedPackages(whitelistDump),
+        )
+        assertEquals(
+            setOf("com.google.android.gms"),
+            ShellCommandBuilder.parseSystemDozeWhitelistedPackages(whitelistDump),
+        )
+
+        val appWidgetDump = """
+            Providers:
+              [0] provider ProviderId{uid:10435, app:10435, cmp:ComponentInfo{com.minar.birday/com.minar.birday.widgets.EventWidgetProvider}, profile:UserHandle{0}}
+            Widgets:
+              [0] id=2
+                host=HostId{user:0, app:10196, hostId:1025, pkg:com.google.android.apps.nexuslauncher}
+                provider=ProviderId{uid:10163, app:10163, cmp:ComponentInfo{com.example.boundwidget/com.example.boundwidget.Widget}, profile:UserHandle{0}}
+            Hosts:
+              [0] hostId=HostId{user:0}
+        """.trimIndent()
+        assertEquals(
+            setOf("com.example.boundwidget"),
+            ShellCommandBuilder.parseBoundWidgetPackages(appWidgetDump),
+        )
+
+        val moovitPkgDump = """
+            versionCode=1815 minSdk=32 targetSdk=36
+            flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA LARGE_HEAP ]
+            pkgFlags=[ HAS_CODE ALLOW_CLEAR_USER_DATA LARGE_HEAP ]
+              android.permission.ACCESS_FINE_LOCATION: granted=true
+              android.permission.ACCESS_BACKGROUND_LOCATION: granted=true
+        """.trimIndent()
+        val moovitInspection = ShellCommandBuilder.parsePackageBucketInspection(moovitPkgDump)
+        assertTrue(moovitInspection.backgroundLocationGranted)
+        assertFalse(moovitInspection.useExactAlarmGranted)
+        assertFalse(moovitInspection.isSystemPackage)
+        assertEquals(36, moovitInspection.targetSdk)
+
+        val moovitBlockers = ShellCommandBuilder.detectStandbyBlockers(
+            inspection = moovitInspection,
+            appOpsModes = emptyMap(),
+            inUserDozeWhitelist = false,
+            inSystemDozeWhitelist = false,
+            inBoundWidgets = false,
+            reportedBucket = StandbyBucket.FREQUENT,
+        )
+        assertEquals(listOf(StandbyBlocker.BACKGROUND_LOCATION), moovitBlockers)
+
+        val birdayPkgDump = """
+            versionCode=40 minSdk=32 targetSdk=37
+            flags=[ HAS_CODE ALLOW_CLEAR_USER_DATA ]
+              android.permission.USE_EXACT_ALARM: granted=true
+        """.trimIndent()
+        val birdayBlockers = ShellCommandBuilder.detectStandbyBlockers(
+            inspection = ShellCommandBuilder.parsePackageBucketInspection(birdayPkgDump),
+            appOpsModes = mapOf("SCHEDULE_EXACT_ALARM" to "ignore"),
+            inUserDozeWhitelist = false,
+            inSystemDozeWhitelist = false,
+            inBoundWidgets = false,
+            reportedBucket = StandbyBucket.WORKING_SET,
+        )
+        assertEquals(listOf(StandbyBlocker.USE_EXACT_ALARM_PERMISSION), birdayBlockers)
+    }
+
+    @Test
+    fun `buildStandbyBlockerClearCommands emits targeted remediation only for Restricted and Rare`() {
+        val blockers = listOf(
+            StandbyBlocker.BACKGROUND_LOCATION,
+            StandbyBlocker.SYSTEM_POWER_EXEMPTION,
+            StandbyBlocker.EXACT_ALARM_APPOP,
+            StandbyBlocker.USER_DOZE_WHITELIST,
+            StandbyBlocker.USE_EXACT_ALARM_PERMISSION,
+        )
+        val cmds = ShellCommandBuilder.buildStandbyBlockerClearCommands(
+            packageName = "com.tranzmate",
+            blockers = blockers,
+            targetBucket = StandbyBucket.RESTRICTED,
+            userId = 0,
+        )
+        assertEquals(
+            listOf(
+                "pm revoke --user 0 com.tranzmate android.permission.ACCESS_BACKGROUND_LOCATION",
+                "cmd appops set --user 0 com.tranzmate SYSTEM_EXEMPT_FROM_POWER_RESTRICTIONS ignore",
+                "cmd appops set --user 0 com.tranzmate SCHEDULE_EXACT_ALARM ignore",
+                "cmd deviceidle whitelist -com.tranzmate",
+            ),
+            cmds,
+        )
+        assertTrue(
+            ShellCommandBuilder.buildStandbyBlockerClearCommands(
+                packageName = "com.tranzmate",
+                blockers = blockers,
+                targetBucket = StandbyBucket.WORKING_SET,
+                userId = 0,
+            ).isEmpty(),
+        )
     }
 }

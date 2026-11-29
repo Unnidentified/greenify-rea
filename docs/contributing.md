@@ -15,10 +15,10 @@ Thank you for contributing to **Greenify (`greenify-rea`)**.
 
 - Keep all code in idiomatic Kotlin with Material 3 / Jetpack Compose.
 - Never add analytics, crash telemetry SDKs, ad SDKs, or signature-spoofing wrappers.
-- Keep privileged operations (`Shizuku` / `Root`) isolated behind `HibernationBackend`, `ShellCommandBuilder`, and repository interfaces so command building stays unit-testable.
+- Keep privileged operations (`Shizuku` / `Root`) isolated behind `HibernationEngine`, `ShellCommandBuilder`, and `DeviceAppRepository` so command building stays unit-testable.
 - Never commit keystores, local SDK paths (`local.properties`), or decompiled third-party binaries.
 - Target Android 12–17+ compatibility: avoid deprecated `PreferenceActivity`, `IntentService`, `AsyncTask`, and Background Activity Launches from `BroadcastReceiver`.
-- Keep all files under `docs/` using lowercase markdown filenames (`changelog.md`, `contributing.md`, `notice.md`, `security.md`).
+- Keep all files under `docs/` using lowercase markdown filenames (`changelog.md`, `contributing.md`, `handoff.md`, `notice.md`, `security.md`).
 
 ## Pull Requests
 

@@ -397,6 +397,7 @@ private fun GreenifyReaShell(
                     app = currentApp,
                     components = appDetails.components,
                     appOpsState = appDetails.appOps,
+                    standbyBlockers = appDetails.standbyBlockers,
                     isLoadingDetails = appDetails.isLoading,
                     hasPrivilegedBackend = hasPrivilegedBackend,
                     geekExtrasEnabled = state.settings.geekExtrasEnabled,

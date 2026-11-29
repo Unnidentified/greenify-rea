@@ -65,6 +65,7 @@ import com.greenify.reborn.model.HardenedNapMode
 import com.greenify.reborn.model.HibernationStrategy
 import com.greenify.reborn.model.PerAppPolicy
 import com.greenify.reborn.model.RecentsProtection
+import com.greenify.reborn.model.StandbyBlocker
 import com.greenify.reborn.model.StandbyBucket
 import com.greenify.reborn.model.SwipeCloseMode
 import com.greenify.reborn.model.WakeupCategory
@@ -95,6 +96,7 @@ fun AppDetailSheet(
     app: AppEntry,
     components: List<AppComponentInfo>,
     appOpsState: Map<AppOpRestriction, Boolean>,
+    standbyBlockers: List<StandbyBlocker> = emptyList(),
     isLoadingDetails: Boolean,
     hasPrivilegedBackend: Boolean,
     geekExtrasEnabled: Boolean,
@@ -516,6 +518,13 @@ fun AppDetailSheet(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (standbyBlockers.isNotEmpty()) {
+                                Text(
+                                    text = "OS lock: ${standbyBlockers.joinToString("; ") { it.detailLabel }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                         }
 
                         if (!app.policy.isDefault) {

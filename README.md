@@ -7,7 +7,7 @@
 
 Open-source Android app hibernation tool for Android 12+, built from scratch in Kotlin and Jetpack Compose. See [requirements](#requirements) first.
 
-When you "nap" an app, Android stops its background processes and moves it into a stricter Standby Bucket so it stays quiet until you open it again. You can trigger a nap with one tap beside the search bar, run scheduled passes with `WorkManager`, or let the Recents monitor force-stop apps right when you swipe them away.
+When you "nap" an app, Android stops its background processes and moves it into a stricter Standby Bucket so it stays quiet until you open it again. You can trigger a nap with one tap from the moon button in the Apps top bar, run scheduled passes with `WorkManager`, or let the Recents monitor force-stop apps right when you swipe them away.
 
 Grab the signed APK from [Releases](https://github.com/Unnidentified/greenify-rea/releases/latest) or download a CI build from the [Actions](https://github.com/Unnidentified/greenify-rea/actions) tab.
 
@@ -34,7 +34,7 @@ Old Android hibernation apps ran into two walls on modern Android versions:
 | Recents swipe monitor | Closes swiped-away apps automatically | `RecentsSwipeMonitorService` compares `dumpsys activity recents` snapshots (gated by `UsageStatsManager` transitions and a 650ms trampoline debounce) |
 | AppOps, Hardened Nap & Presets | Cuts off background wakeups without uninstalling apps | Uses `cmd appops` (`RUN_ANY_IN_BACKGROUND`, `RUN_IN_BACKGROUND`, `WAKE_LOCK`, `START_FOREGROUND`, `RUN_USER_INITIATED_JOBS`, `SCHEDULE_EXACT_ALARM`), `pm disable-user` / `pm enable`, plus **Hardened Nap** and one-tap **Play Store Freeze** / **OnePlus Camera** presets |
 | Wake-up tracker & live state | Shows awake status in real time and why an app woke back up | Polls `FLAG_STOPPED` and active playback cleanly while correlating `UsageStatsManager` events and `ApplicationExitInfo` inside the per-app sheet and batch wake logs |
-| UI & graphics | Keeps scrolling responsive at 120–165Hz | Single-activity Compose `1.13` UI (`Apps` + `Settings`, or optional 3-tab `DroidSpaces UI`), native Compose `BlurRadiusSpec` progressive edge blur + AGSL TPDF-dithered grain, `@Immutable` state models, synchronous `12 MiB` `AppIconCache`, and `FlowyBottomSheet` overlays |
+| UI & graphics | Keeps scrolling responsive at 120–165Hz | Single-activity Compose `1.13` UI with a 3-tab shell (`Home`, `Apps`, `Panel`) + top-left `Settings`, floating Liquid Glass pill or optional docked `DroidSpaces UI` bar, native Compose `BlurRadiusSpec` progressive edge blur + AGSL TPDF-dithered grain, `@Immutable` state models, synchronous `12 MiB` `AppIconCache`, and `FlowyBottomSheet` overlays |
 
 ### Per-app rules and Recents swipe-close
 
@@ -42,7 +42,7 @@ By default, the **Apps** screen opens filtered to **User** + **Awake** sorted **
 
 Because `RecentsSwipeMonitorService.shouldMonitor` checks both the global switch and every per-app rule, setting even one app to **Auto-Close on Swipe** keeps the lightweight monitor active on boot and after app updates while ignoring everything else.
 
-Long-pressing an app or tapping the checklist icon enters **Batch Selector** mode (pinned fixed at the top while scrolling) for multi-app hibernation, **Collected** list management, policy overrides, AppOps edits, and category component cut-offs. You can also switch to the docked **DroidSpaces UI** shell (**Home**, **Apps**, **Panel**) in **Settings → Appearance**, featuring curved superelliptical top borders (`40.dp × 24.dp`), an adaptive sliding pill that hugs the container corners at either side, a `52.dp` multi-step curved edge fade with gradual organic grain, and the Moon **Nap** action centered between Batch Select and Refresh.
+Long-pressing an app or tapping the checklist icon enters **Batch Selector** mode (pinned fixed at the top while scrolling) for multi-app hibernation, **Collected** list management, policy overrides, AppOps edits, and category component cut-offs. The Moon **Nap** action sits centered in the Apps top bar between Batch Select and Refresh, and in **Settings → Appearance** you can switch the bottom bar to the docked **DroidSpaces UI** (`DroidSpacesSlidingBottomBar`) featuring curved superelliptical top borders (`40.dp × 24.dp`), an adaptive sliding pill that hugs the container corners at either side, and a `52.dp` multi-step curved edge fade with gradual organic grain.
 
 ## Requirements
 
@@ -79,17 +79,18 @@ app/src/main/java/com/greenify/reborn/
 ├── model/           # Domain models (AppEntry, AppFilterChip, AppSortOrder, PerAppPolicy, SwipeCloseMode)
 └── ui/
     ├── components/  # Splash overlay, custom switches, Liquid Glass bottom bar, native progressive edge blur + grain, flowy sheets
-    ├── droidspaces/ # Optional 3-tab DroidSpaces UI shell (Home dashboard, Apps, Panel, docked sliding bottom bar)
-    ├── home/        # Stackable filters, sort menu, quick Nap button, batch selector, per-app & batch adjustment sheets
+    ├── droidspaces/ # 3-tab shell (Home dashboard, Apps top bar with Nap button, Panel, Liquid Glass or docked DroidSpaces bar)
+    ├── home/        # Stackable filters, sort menu, pinned batch selector, per-app & batch adjustment sheets
     ├── settings/    # Dual privileges, Hardened Nap, device presets, Working Mode, theme & appearance toggles, Raw Engine Logs viewer
     └── theme/       # Eight themes (Forest Muted default, Follow System, Forest Dark, Sage Light, Mist Light, Midnight Dark, Light, Dark)
-docs/                # Lowercase docs (changelog, contributing, notice, security)
+docs/                # Lowercase docs (changelog, contributing, handoff, notice, security)
 ```
 
 ## Documentation & License
 
 - [Changelog](docs/changelog.md)
 - [Contributing Guidelines](docs/contributing.md)
+- [Developer & Agent Handoff](docs/handoff.md)
 - [Security Policy](docs/security.md)
 - [Attribution & Notice](docs/notice.md)
 - Licensed under the [Apache License 2.0](LICENSE).
