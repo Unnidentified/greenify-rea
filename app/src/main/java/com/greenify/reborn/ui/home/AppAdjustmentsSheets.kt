@@ -26,6 +26,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Bookmark
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Restore
@@ -34,6 +36,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -141,6 +144,21 @@ fun AppDetailSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(
+                onClick = {
+                    val adding = !app.policy.isCollected
+                    onUpdatePolicy { it.copy(isCollected = adding) }
+                    onEmitMessage(
+                        if (adding) "${app.label} added to Collected." else "${app.label} removed from Collected.",
+                    )
+                },
+            ) {
+                Icon(
+                    imageVector = if (app.policy.isCollected) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
+                    contentDescription = if (app.policy.isCollected) "Remove from Collected" else "Add to Collected",
+                    tint = if (app.policy.isCollected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             OutlinedButton(
@@ -302,8 +320,38 @@ fun AppDetailSheet(
                         }
                     }
 
-                    // Scheduled Naps & Policy
+                    // Collected List, Scheduled Naps & Policy
                     SheetCard {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onUpdatePolicy { it.copy(isCollected = !it.isCollected) }
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = "Add to Collected List",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "Pin any user or system app into your Collected filter tab",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            GreenifySwitch(
+                                checked = app.policy.isCollected,
+                                onCheckedChange = { checked ->
+                                    onUpdatePolicy { it.copy(isCollected = checked) }
+                                },
+                            )
+                        }
+
+                        InsetLine()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -461,6 +509,13 @@ fun AppDetailSheet(
                                     onClick = { onSetStandbyBucket(bucket) },
                                 )
                             }
+                        }
+                        if (app.policy.targetBucket != null && app.policy.targetBucket != app.standbyBucket) {
+                            Text(
+                                text = "Configured target: ${app.policy.targetBucket.label} (re-applied on nap/boot; OS currently reports ${app.standbyBucket.label})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
 
                         if (!app.policy.isDefault) {

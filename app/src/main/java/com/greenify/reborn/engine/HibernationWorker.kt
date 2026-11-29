@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.work.BackoffPolicy
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -20,6 +21,7 @@ import com.greenify.reborn.data.AppLogStore
 import com.greenify.reborn.data.AppPreferences
 import com.greenify.reborn.data.DeviceAppRepository
 import com.greenify.reborn.model.HibernationStrategy
+import com.greenify.reborn.model.ResolvedBackend
 import java.util.concurrent.TimeUnit
 
 class HibernationWorker(
@@ -121,10 +123,100 @@ class HibernationWorker(
     }
 }
 
+/**
+ * Runs ~15 seconds after device boot to apply configured device presets, standby bucket overrides,
+ * hardened nap restrictions, and scheduled/configured app hibernation.
+ */
+class BootApplyWorker(
+    appContext: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val preferences = AppPreferences(applicationContext)
+        val settings = preferences.state.value
+        val logStore = AppLogStore.getInstance(applicationContext)
+        val repository = DeviceAppRepository(applicationContext)
+        val engine = HibernationEngine(applicationContext, preferences, repository)
+
+        val env = repository.inspectEnvironment(
+            preferredMode = settings.workingMode,
+            probeRoot = settings.workingMode == com.greenify.reborn.model.WorkingMode.ROOT || settings.rootVerifiedPreviously,
+            previousRootVerified = settings.rootVerifiedPreviously,
+        )
+        if (env.resolvedBackend == ResolvedBackend.NON_ROOT) {
+            return if (runAttemptCount < 3) {
+                logStore.warn("BOOT_APPLY", "Privileged backend not ready yet after boot; retrying (${runAttemptCount + 1}/3).")
+                Result.retry()
+            } else {
+                logStore.warn("BOOT_APPLY", "Skipped post-boot apply: no Shizuku or Root access available.")
+                Result.success()
+            }
+        }
+
+        var presetActions = 0
+        if (settings.playStoreFreezePreset) {
+            engine.applyPlayStorePreset(freeze = true)
+            presetActions++
+        }
+        if (settings.onePlusCameraPreset) {
+            engine.applyOnePlusCameraPreset(enable = true)
+            presetActions++
+        }
+
+        val runtimeSignals = engine.queryLiveRuntimeSignals(env.resolvedBackend)
+        val snapshot = repository.loadInstalledApps(
+            perAppPolicies = settings.perAppPolicies,
+            lastNappedTimestamps = settings.lastNappedTimestamps,
+            wakeupRecords = settings.wakeupRecords,
+            includeSystemApps = settings.includeSystemApps,
+            wakeupTrackerEnabled = settings.wakeupTrackerEnabled,
+            runtimeSignals = runtimeSignals,
+        )
+
+        val targets = snapshot.apps.filter { app ->
+            val p = app.policy
+            if (p.strategy == HibernationStrategy.EXEMPT) return@filter false
+            val hasAppRule = !p.isDefault
+            val inUserAuto = settings.autoHibernateAllUserApps && !app.isSystemApp
+            hasAppRule || inUserAuto
+        }.map { it.packageName }
+
+        if (targets.isNotEmpty()) {
+            val result = engine.hibernate(targets, preloadedSignals = runtimeSignals)
+            logStore.exec(
+                tag = "BOOT_APPLY",
+                message = "Post-boot configured rules applied: ${result.succeeded.size} app(s), $presetActions preset(s).",
+                detail = result.message,
+            )
+        } else if (presetActions > 0) {
+            logStore.exec(
+                tag = "BOOT_APPLY",
+                message = "Post-boot applied $presetActions configured device preset(s).",
+            )
+        }
+        return Result.success()
+    }
+}
+
 object AutoHibernationScheduler {
 
     private const val PERIODIC_WORK_NAME = "greenify_reborn_auto_hibernation"
     private const val ONE_TIME_WORK_NAME = "greenify_reborn_manual_hibernation"
+    private const val BOOT_APPLY_WORK_NAME = "greenify_reborn_boot_apply"
+    const val BOOT_APPLY_DELAY_SECONDS = 15L
+
+    fun enqueueBootApply(context: Context, delaySeconds: Long = BOOT_APPLY_DELAY_SECONDS) {
+        val request = OneTimeWorkRequestBuilder<BootApplyWorker>()
+            .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.LINEAR, 10L, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            BOOT_APPLY_WORK_NAME,
+            ExistingWorkPolicy.REPLACE,
+            request,
+        )
+    }
 
     fun enqueueImmediate(context: Context) {
         val request = OneTimeWorkRequestBuilder<HibernationWorker>().build()

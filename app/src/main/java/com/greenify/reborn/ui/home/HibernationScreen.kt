@@ -37,13 +37,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
-import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SelectAll
@@ -66,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,11 +75,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -157,8 +159,9 @@ fun HibernationScreen(
     val filteredApps = remember(state.allApps, state.activeFilters, state.homeQuery, state.sortOrder) {
         MainUiState.filterApps(state.allApps, state.activeFilters, state.homeQuery, state.sortOrder)
     }
-    val awakeCount = remember(filteredApps) { filteredApps.count { !it.isStopped } }
-    val nappingCount = filteredApps.size - awakeCount
+    val filterCounts = remember(state.allApps, state.activeFilters, state.homeQuery) {
+        MainUiState.computeFilterCounts(state.allApps, state.activeFilters, state.homeQuery)
+    }
     val selectedApps = remember(state.allApps, state.selectedPackages) {
         state.allApps.filter { it.packageName in state.selectedPackages }
     }
@@ -195,265 +198,232 @@ fun HibernationScreen(
         isPullToRefreshActive = { pullToRefreshState.distanceFraction > 0.35f || state.isRefreshing },
     )
 
-    PullToRefreshBox(
-        isRefreshing = state.isRefreshing,
-        onRefresh = { onRefresh(true) },
-        state = pullToRefreshState,
-        modifier = modifier.fillMaxSize(),
-        indicator = {},
-    ) {
-        CompositionLocalProvider(LocalOverscrollFactory provides null) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (bounceEnabled) Modifier.nestedScroll(bounceNestedScroll) else Modifier)
-                    .graphicsLayer {
-                        val d = pullToRefreshState.distanceFraction.coerceIn(0f, 1.5f)
-                        val pullPx = (d / (1f + d * 0.35f)) * pullMaxPx
-                        translationY = if (bounceEnabled) pullPx + bounceOffsetPx() else pullPx
-                    },
-                contentPadding = PaddingValues(
-                    top = topContentPadding ?: (statusBarTop + 22.dp),
-                    bottom = bottomContentPadding,
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (state.isBatchMode) {
-                    item {
-                        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                            BatchHeaderBar(
-                                selectedCount = state.selectedPackages.size,
-                                totalFilteredCount = filteredApps.size,
-                                allFilteredSelected = filteredApps.isNotEmpty() &&
-                                    filteredApps.all { it.packageName in state.selectedPackages },
-                                isHibernating = state.isHibernating,
-                                onToggleSelectAll = onToggleSelectAllFiltered,
-                                onOpenBatchAdjustments = {
-                                    if (selectedApps.isEmpty()) {
-                                        onEmitMessage("Select at least one app first.")
-                                    } else {
-                                        onOpenBatchSheet()
-                                    }
-                                },
-                                onHibernateSelected = {
-                                    if (selectedApps.isEmpty()) {
-                                        onEmitMessage("Select at least one app first.")
-                                    } else {
-                                        onHibernatePackages(selectedApps.map { it.packageName }, false)
-                                    }
-                                },
-                                onExitBatchMode = onExitBatchMode,
-                            )
-                        }
-                    }
-                } else {
-                    item {
-                        Text(
-                            text = "${filteredApps.size} = $awakeCount awake + $nappingCount napping",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 20.dp),
-                        )
-                    }
-                }
+    val baseTopPadding = topContentPadding ?: (statusBarTop + 22.dp)
+    var batchBarHeightPx by remember { mutableIntStateOf(0) }
+    val batchBarHeightDp = with(density) { batchBarHeightPx.toDp() }
+    val listTopPadding = if (state.isBatchMode) {
+        baseTopPadding + (if (batchBarHeightPx > 0) batchBarHeightDp else 112.dp) + 12.dp
+    } else {
+        baseTopPadding
+    }
 
-                item {
+    Box(modifier = modifier.fillMaxSize()) {
+        PullToRefreshBox(
+            isRefreshing = state.isRefreshing,
+            onRefresh = { onRefresh(true) },
+            state = pullToRefreshState,
+            modifier = Modifier.fillMaxSize(),
+            indicator = {},
+        ) {
+            CompositionLocalProvider(LocalOverscrollFactory provides null) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (bounceEnabled) Modifier.nestedScroll(bounceNestedScroll) else Modifier)
+                        .graphicsLayer {
+                            val d = pullToRefreshState.distanceFraction.coerceIn(0f, 1.5f)
+                            val pullPx = (d / (1f + d * 0.35f)) * pullMaxPx
+                            translationY = if (bounceEnabled) pullPx + bounceOffsetPx() else pullPx
+                        },
+                    contentPadding = PaddingValues(
+                        top = listTopPadding,
+                        bottom = bottomContentPadding,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     if (!state.isBatchMode) {
-                        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                            when {
-                                !isDegraded -> AllSetBackendCard(
-                                    environment = state.environment,
-                                    onClick = onOpenSettings,
-                                )
-                                state.hasInspectedEnvironment -> DegradedBackendCard(
-                                    environment = state.environment,
-                                    preferredMode = state.settings.workingMode,
-                                    onRequestShizuku = onRequestShizuku,
-                                    onOpenShizukuApp = onOpenShizukuApp,
-                                    onOpenSettings = onOpenSettings,
-                                )
+                        item {
+                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                when {
+                                    !isDegraded -> AllSetBackendCard(
+                                        environment = state.environment,
+                                        onClick = onOpenSettings,
+                                    )
+                                    state.hasInspectedEnvironment -> DegradedBackendCard(
+                                        environment = state.environment,
+                                        preferredMode = state.settings.workingMode,
+                                        onRequestShizuku = onRequestShizuku,
+                                        onOpenShizukuApp = onOpenShizukuApp,
+                                        onOpenSettings = onOpenSettings,
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                item {
-                    val napTargets = remember(filteredApps) {
-                        filteredApps
-                            .filter { !it.isStopped && it.policy.strategy != HibernationStrategy.EXEMPT }
-                            .map { it.packageName }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    item {
                         MiuixSearchBar(
                             query = state.homeQuery,
                             onQueryChange = onQueryChange,
                             placeholder = "Search apps or packages...",
-                            modifier = Modifier.weight(1f),
-                        )
-                        Surface(
-                            shape = CircleShape,
-                            color = if (napTargets.isNotEmpty()) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
-                            },
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            IconButton(
-                                enabled = !state.isHibernating,
-                                onClick = {
-                                    if (napTargets.isNotEmpty()) {
-                                        onHibernatePackages(napTargets, false)
-                                    } else {
-                                        onEmitMessage("All matching non-exempt apps are already napping.")
-                                    }
-                                },
-                            ) {
-                                if (state.isHibernating) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Bedtime,
-                                        contentDescription = "Nap awake apps (${napTargets.size})",
-                                        tint = if (napTargets.isNotEmpty()) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Stackable composable filter chips + quick sort picker fading cleanly on screen borders
-                item {
-                    val filterScrollState = rememberScrollState()
-                    var showSortMenu by remember { mutableStateOf(false) }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .fadingHorizontalEdges(filterScrollState, fadeWidth = 26.dp)
-                            .horizontalScroll(filterScrollState),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Spacer(Modifier.width(8.dp))
-                        Box {
-                            MiuixFilterPill(
-                                label = "Sort: ${state.sortOrder.label}",
-                                selected = state.sortOrder != AppSortOrder.AWAKE_FIRST,
-                                onClick = { showSortMenu = true },
-                            )
-                            DropdownMenu(
-                                expanded = showSortMenu,
-                                onDismissRequest = { showSortMenu = false },
-                            ) {
-                                AppSortOrder.entries.forEach { order ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = order.label,
-                                                fontWeight = if (order == state.sortOrder) FontWeight.SemiBold else FontWeight.Normal,
-                                                color = if (order == state.sortOrder) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                },
-                                            )
-                                        },
-                                        onClick = {
-                                            showSortMenu = false
-                                            onSelectSortOrder(order)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        AppFilterChip.entries.forEach { chip ->
-                            MiuixFilterPill(
-                                label = chip.label,
-                                selected = chip in state.activeFilters,
-                                onClick = { onToggleFilter(chip) },
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                    }
-                }
-
-                if (state.isLoadingApps) {
-                    item {
-                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 40.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CircularProgressIndicator()
-                        }
+                                .padding(horizontal = 16.dp),
+                        )
                     }
-                } else if (filteredApps.isEmpty()) {
+
+                    // Stackable composable filter chips + quick sort picker fading cleanly on screen borders
                     item {
-                        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                            EmptyStateCard(
-                                hasQuery = state.homeQuery.isNotBlank(),
-                                onShowUserAndAwake = {
-                                    if (AppFilterChip.USER !in state.activeFilters) {
-                                        onToggleFilter(AppFilterChip.USER)
+                        val filterScrollState = rememberScrollState()
+                        var showSortMenu by remember { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fadingHorizontalEdges(filterScrollState, fadeWidth = 26.dp)
+                                .horizontalScroll(filterScrollState),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Spacer(Modifier.width(8.dp))
+                            Box {
+                                MiuixFilterPill(
+                                    label = "Sort: ${state.sortOrder.label}",
+                                    selected = state.sortOrder != AppSortOrder.AWAKE_FIRST,
+                                    onClick = { showSortMenu = true },
+                                )
+                                DropdownMenu(
+                                    expanded = showSortMenu,
+                                    onDismissRequest = { showSortMenu = false },
+                                ) {
+                                    AppSortOrder.entries.forEach { order ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = order.label,
+                                                    fontWeight = if (order == state.sortOrder) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (order == state.sortOrder) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    },
+                                                )
+                                            },
+                                            onClick = {
+                                                showSortMenu = false
+                                                onSelectSortOrder(order)
+                                            },
+                                        )
                                     }
-                                },
-                            )
+                                }
+                            }
+                            AppFilterChip.entries.forEach { chip ->
+                                MiuixFilterPill(
+                                    label = chip.label,
+                                    count = filterCounts[chip] ?: 0,
+                                    selected = chip in state.activeFilters,
+                                    onClick = { onToggleFilter(chip) },
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
                         }
                     }
-                } else {
-                    items(
-                        items = filteredApps,
-                        key = { it.packageName },
-                        contentType = { "app_row" },
-                    ) { app ->
-                        val isSelected = app.packageName in state.selectedPackages
-                        val onTap = remember(app.packageName, state.isBatchMode) {
-                            {
-                                if (state.isBatchMode) {
-                                    onToggleBatchSelection(app.packageName)
-                                } else {
-                                    onInspectPackage(app.packageName)
-                                }
+
+                    if (state.isLoadingApps) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 40.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator()
                             }
                         }
-                        val onLongTap = remember(app.packageName, state.isBatchMode) {
-                            {
-                                if (!state.isBatchMode) {
-                                    onEnterBatchMode(app.packageName)
-                                } else {
-                                    onToggleBatchSelection(app.packageName)
-                                }
+                    } else if (filteredApps.isEmpty()) {
+                        item {
+                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                EmptyStateCard(
+                                    hasQuery = state.homeQuery.isNotBlank(),
+                                    onShowUserAndAwake = {
+                                        if (AppFilterChip.USER !in state.activeFilters) {
+                                            onToggleFilter(AppFilterChip.USER)
+                                        }
+                                    },
+                                )
                             }
                         }
-                        Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                            AppListRow(
-                                app = app,
-                                isBatchMode = state.isBatchMode,
-                                isSelected = isSelected,
-                                geekExtrasEnabled = state.settings.geekExtrasEnabled,
-                                onSingleTap = onTap,
-                                onLongPress = onLongTap,
-                            )
+                    } else {
+                        items(
+                            items = filteredApps,
+                            key = { it.packageName },
+                            contentType = { "app_row" },
+                        ) { app ->
+                            val isSelected = app.packageName in state.selectedPackages
+                            val onTap = remember(app.packageName, state.isBatchMode) {
+                                {
+                                    if (state.isBatchMode) {
+                                        onToggleBatchSelection(app.packageName)
+                                    } else {
+                                        onInspectPackage(app.packageName)
+                                    }
+                                }
+                            }
+                            val onLongTap = remember(app.packageName, state.isBatchMode) {
+                                {
+                                    if (!state.isBatchMode) {
+                                        onEnterBatchMode(app.packageName)
+                                    } else {
+                                        onToggleBatchSelection(app.packageName)
+                                    }
+                                }
+                            }
+                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                AppListRow(
+                                    app = app,
+                                    isBatchMode = state.isBatchMode,
+                                    isSelected = isSelected,
+                                    geekExtrasEnabled = state.settings.geekExtrasEnabled,
+                                    onSingleTap = onTap,
+                                    onLongPress = onLongTap,
+                                )
+                            }
                         }
                     }
                 }
+            }
+        }
+
+        // Fixed multi-select bar pinned below the top header at all times while scrolling
+        if (state.isBatchMode) {
+            val scrimBg = MaterialTheme.colorScheme.background
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to scrimBg.copy(alpha = 0.94f),
+                            0.78f to scrimBg.copy(alpha = 0.88f),
+                            1.0f to Color.Transparent,
+                        ),
+                    )
+                    .padding(top = baseTopPadding - 4.dp, bottom = 10.dp, start = 16.dp, end = 16.dp)
+                    .onSizeChanged { batchBarHeightPx = it.height },
+            ) {
+                BatchHeaderBar(
+                    selectedCount = state.selectedPackages.size,
+                    totalFilteredCount = filteredApps.size,
+                    allFilteredSelected = filteredApps.isNotEmpty() &&
+                        filteredApps.all { it.packageName in state.selectedPackages },
+                    isHibernating = state.isHibernating,
+                    onToggleSelectAll = onToggleSelectAllFiltered,
+                    onOpenBatchAdjustments = {
+                        if (selectedApps.isEmpty()) {
+                            onEmitMessage("Select at least one app first.")
+                        } else {
+                            onOpenBatchSheet()
+                        }
+                    },
+                    onHibernateSelected = {
+                        if (selectedApps.isEmpty()) {
+                            onEmitMessage("Select at least one app first.")
+                        } else {
+                            onHibernatePackages(selectedApps.map { it.packageName }, false)
+                        }
+                    },
+                    onExitBatchMode = onExitBatchMode,
+                )
             }
         }
     }
@@ -473,7 +443,9 @@ private fun BatchHeaderBar(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        shadowElevation = 6.dp,
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -556,6 +528,7 @@ private fun BatchHeaderBar(
 @Composable
 private fun MiuixFilterPill(
     label: String,
+    count: Int? = null,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -575,12 +548,29 @@ private fun MiuixFilterPill(
             MaterialTheme.colorScheme.onSurfaceVariant
         },
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        Row(
             modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            )
+            if (count != null) {
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -592,7 +582,9 @@ private fun EmptyStateCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        shadowElevation = 6.dp,
     ) {
         Column(
             modifier = Modifier
@@ -748,6 +740,13 @@ private fun AppListRow(
                             text = "In Recents",
                             bg = MaterialTheme.colorScheme.secondaryContainer,
                             fg = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                    if (app.policy.isCollected) {
+                        StatusTagPill(
+                            text = "Collected",
+                            bg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            fg = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                     }
                     if (app.policy.includeInScheduledNaps) {

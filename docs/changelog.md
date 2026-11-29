@@ -4,6 +4,20 @@ All notable changes to **Greenify (`greenify-rea`)** are documented in this file
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-11-29
+
+### Added
+- **Collected Filter List (`AppFilterChip.COLLECTED`):** Added a persistent **Collected** filter pill right between **Sort** and **User**, with a 1-tap bookmark toggle in `AppDetailSheet`, a switch in app adjustments, batch **Add to Collected / Remove** buttons, and a `"Collected"` row badge for pinning any user or system app.
+- **Persistent Sort & Filter State:** Saved active filter pills and sort order (`Awake First`, `Name A–Z`, `Most Wake-ups`, `Recently Napped`) in `AppPreferences` across app restarts.
+- **Per-App Target Standby Bucket & ~15s Post-Boot Apply (`BootApplyWorker`):** Persisted `PerAppPolicy.targetBucket` so scheduled/swipe/post-boot runs restore Standby Buckets after apps reopen, and scheduled `BootApplyWorker` 15 seconds after `BOOT_COMPLETED` to apply device presets, Standby Bucket rules, Hardened Nap AppOps, and configured app hibernation.
+
+### Changed
+- **Fixed Multi-Select Header & Pill Counts:** Removed the `N = awake + napping` subtitle row in favor of inline per-pill app counts, moved the Moon **Nap** action button between **Batch Select** and **Refresh** at matching `24.dp` size, and pinned `BatchHeaderBar` fixed at the top with a gradient scrim while scrolling.
+- **Curved DroidSpaces Bottom Container, Adaptive Tab Pill & Gradual Edge Blur:** Updated `DroidSpacesSlidingBottomBar` to a warmer moss-forest surface with `40.dp × 24.dp` superelliptical top corners (`1 - (1 - u^2.2)^(1/2.2)`), added `AdaptiveTabPillShape` so the sliding indicator pill (`18.dp` at center) smoothly morphs its top-left/top-right corners to hug the container edge on **Home** and **Panel**, and expanded bottom edge blur to `52.dp` with 10 blur steps and progressive grain fade-in.
+
+### Fixed
+- **Standby Bucket `Restricted` One-Tap Application:** Quiesced active packages (`am force-stop` + `cmd activity make-uid-idle`) before applying `Rare`/`Restricted`, verified committed buckets via `am get-standby-bucket` with an automatic retry pass, updated UI chips immediately, and surfaced clear feedback when Android/ROM enforces an OS bucket floor (such as `Frequent` or `Working Set`).
+
 ## [0.2.0] - 2026-11-28
 
 First stable `0.2.x` release graduating from the `0.2.0-beta` cycle.

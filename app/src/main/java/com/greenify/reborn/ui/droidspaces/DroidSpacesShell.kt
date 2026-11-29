@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -64,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,7 +75,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -83,7 +94,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.greenify.reborn.BuildConfig
@@ -97,11 +110,16 @@ import com.greenify.reborn.ui.MainUiState
 import com.greenify.reborn.ui.components.GreenifySwitch
 import com.greenify.reborn.ui.components.LiquidBottomTabs
 import com.greenify.reborn.ui.components.LiquidTabItem
+import com.greenify.reborn.ui.components.UnconventionalBottomBarShape
 import com.greenify.reborn.ui.components.progressiveEdgeBlur
 import com.greenify.reborn.ui.components.recordLayerBackdrop
 import com.greenify.reborn.ui.components.rememberLayerBackdrop
 import com.greenify.reborn.ui.home.HibernationScreen
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
@@ -180,226 +198,280 @@ fun DroidSpacesShell(
         onExitBatchMode()
     }
 
-    val topContentPadding = statusBarTop + TOP_BAR_HEIGHT + 8.dp
-    val bottomContentPadding = if (useDroidSpacesBar) 24.dp else navBarBottom + 96.dp
     val density = LocalDensity.current
+    val bottomCornerSweepDp = 40.dp
+    val bottomCornerDropDp = 24.dp
+    val defaultBottomBarHeightPx = with(density) { (navBarBottom + 72.dp).toPx() }
+    var measuredBottomBarHeightPx by remember { mutableFloatStateOf(defaultBottomBarHeightPx) }
+    val effectiveBottomBarHeightPx = if (useDroidSpacesBar && !showSettingsPage) {
+        measuredBottomBarHeightPx.coerceAtLeast(1f)
+    } else {
+        0f
+    }
+
+    val topContentPadding = statusBarTop + TOP_BAR_HEIGHT + 8.dp
+    val bottomContentPadding = if (useDroidSpacesBar && !showSettingsPage) {
+        with(density) { effectiveBottomBarHeightPx.toDp() } + 18.dp
+    } else {
+        navBarBottom + 96.dp
+    }
     val statusBarBlurHeightPx = with(density) { ((statusBarTop + TOP_BAR_HEIGHT) * 1.24f).toPx() }
-    val bottomEdgeBlurHeightPx = with(density) { 20.dp.toPx() }
+    val bottomEdgeBlurHeightPx = with(density) { 52.dp.toPx() }
+    val bottomCornerSweepPx = with(density) { bottomCornerSweepDp.toPx() }
+    val bottomCornerDropPx = with(density) { bottomCornerDropDp.toPx() }
+
+    val napTargets = remember(state.allApps, state.activeFilters, state.homeQuery, state.sortOrder) {
+        MainUiState
+            .filterApps(state.allApps, state.activeFilters, state.homeQuery, state.sortOrder)
+            .filter { !it.isStopped && it.policy.strategy != HibernationStrategy.EXEMPT }
+            .map { it.packageName }
+    }
 
     val liquidTabs = remember {
         DroidSpacesTab.entries.map { LiquidTabItem(label = it.label, icon = it.icon) }
     }
 
-    Column(
+    // Main viewport overlays the docked curved DroidSpaces bottom bar at BottomCenter so scrolling cards
+    // slide seamlessly beneath its curved shoulders while sharing one progressive blur pass.
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
-        // Main viewport: the scrollable content renders directly to screen (zero full-screen
-        // blur/shader FBO overhead) while recording a DisplayList for edge blur & Glassy tabs.
         Box(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .progressiveEdgeBlur(
-                        topHeightPx = statusBarBlurHeightPx,
-                        bottomHeightPx = if (useDroidSpacesBar && !showSettingsPage) bottomEdgeBlurHeightPx else 0f,
-                        isDark = darkTheme,
-                        enableBlur = state.settings.liquidGlassBottomBar,
-                        blurRadiusPx = 30f,
-                        bottomFadeAlpha = if (darkTheme) 0.88f else 0.82f,
-                    )
-                    .then(
-                        if (!useDroidSpacesBar) Modifier.recordLayerBackdrop(screenBackdrop) else Modifier,
-                    )
-                    .background(MaterialTheme.colorScheme.background),
-            ) {
-                if (showSettingsPage) {
-                    settingsContent(topContentPadding, bottomContentPadding)
-                } else {
-                    // Instant tab switch with zero transition animation between pages
-                    when (currentTab) {
-                        DroidSpacesTab.HOME -> DroidSpacesHomeDashboard(
-                            state = state,
-                            topContentPadding = topContentPadding,
-                            bottomContentPadding = bottomContentPadding,
-                            onOpenApps = remember(clearSearchFocus) {
-                                {
-                                    clearSearchFocus()
-                                    currentTab = DroidSpacesTab.APPS
-                                }
-                            },
-                            onOpenSettings = openSettingsCallback,
-                        )
-
-                        DroidSpacesTab.APPS -> HibernationScreen(
-                            state = state,
-                            onRefresh = onRefresh,
-                            onRefreshAwakeIndicators = onRefreshAwakeIndicators,
-                            onQueryChange = onQueryChange,
-                            onToggleFilter = onToggleFilter,
-                            onSelectSortOrder = onSelectSortOrder,
-                            onEnterBatchMode = onEnterBatchMode,
-                            onExitBatchMode = onExitBatchMode,
-                            onToggleBatchSelection = onToggleBatchSelection,
-                            onToggleSelectAllFiltered = onToggleSelectAllFiltered,
-                            onHibernatePackages = onHibernatePackages,
-                            onInspectPackage = onInspectPackage,
-                            onOpenBatchSheet = onOpenBatchSheet,
-                            onRequestShizuku = onRequestShizuku,
-                            onOpenShizukuApp = onOpenShizukuApp,
-                            onOpenSettings = openSettingsCallback,
-                            onBottomBarCollapsedChange = {},
-                            onEmitMessage = onEmitMessage,
-                            topContentPadding = topContentPadding,
-                            bottomContentPadding = bottomContentPadding,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-
-                        DroidSpacesTab.PANEL -> DroidSpacesControlPanel(
-                            state = state,
-                            logsCount = logs.size,
-                            topContentPadding = topContentPadding,
-                            bottomContentPadding = bottomContentPadding,
-                            onNapAllAwake = {
-                                val targets = state.filteredApps
-                                    .filter { !it.isStopped && it.policy.strategy != HibernationStrategy.EXEMPT }
-                                    .map { it.packageName }
-                                if (targets.isNotEmpty()) {
-                                    onHibernatePackages(targets, false)
-                                } else {
-                                    onEmitMessage("All matching non-exempt apps are already napping.")
-                                }
-                            },
-                            onHardenedNapChange = onHardenedNapChange,
-                            onPlayStorePresetChange = onPlayStorePresetChange,
-                            onWakePlayStore = onWakePlayStore,
-                            onOnePlusCameraPresetChange = onOnePlusCameraPresetChange,
-                            onOpenLogsSheet = {
-                                clearSearchFocus()
-                                onOpenLogsSheet()
-                            },
-                            onOpenSettings = {
-                                clearSearchFocus()
-                                showSettingsPage = true
-                            },
-                        )
-                    }
-                }
-            }
-
-            // Floating transparent top bar over the progressively blurred viewport
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .height(TOP_BAR_HEIGHT)
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (showSettingsPage) {
-                        IconButton(
-                            onClick = {
-                                clearSearchFocus()
-                                showSettingsPage = false
-                            },
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = "Back",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    } else {
-                        Icon(
-                            imageVector = currentTab.icon,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                    Text(
-                        text = if (showSettingsPage) "Settings" else currentTab.label,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-
-                // On Apps tab: Multi-select and Refresh live where the Settings gear icon used to be
-                if (!showSettingsPage && currentTab == DroidSpacesTab.APPS) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        IconButton(
-                            onClick = {
-                                clearSearchFocus()
-                                if (state.isBatchMode) {
-                                    onExitBatchMode()
-                                } else {
-                                    onEnterBatchMode(null)
-                                }
-                            },
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Checklist,
-                                contentDescription = if (state.isBatchMode) "Exit batch select" else "Batch select apps",
-                                tint = if (state.isBatchMode) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                            )
-                        }
-                        TopBarRefreshButton(
-                            isRefreshing = state.isRefreshing,
-                            onClick = { onRefresh(true) },
-                        )
-                    }
-                }
-            }
-
-            // Glassy mode: always-collapsed floating Liquid Glass 3-tab pill
-            if (!useDroidSpacesBar && !showSettingsPage) {
-                LiquidBottomTabs(
-                    selectedIndex = currentTab.ordinal,
-                    onSelectIndex = { idx ->
-                        clearSearchFocus()
-                        currentTab = DroidSpacesTab.entries[idx]
-                    },
-                    backdrop = screenBackdrop,
-                    tabs = liquidTabs,
+                .fillMaxSize()
+                .progressiveEdgeBlur(
+                    topHeightPx = statusBarBlurHeightPx,
+                    bottomHeightPx = if (useDroidSpacesBar && !showSettingsPage) bottomEdgeBlurHeightPx else 0f,
+                    bottomInsetPx = effectiveBottomBarHeightPx,
+                    bottomCornerSweepPx = if (useDroidSpacesBar && !showSettingsPage) bottomCornerSweepPx else 0f,
+                    bottomCornerDropPx = if (useDroidSpacesBar && !showSettingsPage) bottomCornerDropPx else 0f,
                     isDark = darkTheme,
                     enableBlur = state.settings.liquidGlassBottomBar,
-                    menuBarTint = state.settings.menuBarTint,
-                    collapsed = true,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(bottom = 12.dp),
+                    blurRadiusPx = 30f,
+                    bottomFadeAlpha = if (darkTheme) 0.84f else 0.78f,
                 )
+                .then(
+                    if (!useDroidSpacesBar) Modifier.recordLayerBackdrop(screenBackdrop) else Modifier,
+                )
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            if (showSettingsPage) {
+                settingsContent(topContentPadding, bottomContentPadding)
+            } else {
+                // Instant tab switch with zero transition animation between pages
+                when (currentTab) {
+                    DroidSpacesTab.HOME -> DroidSpacesHomeDashboard(
+                        state = state,
+                        topContentPadding = topContentPadding,
+                        bottomContentPadding = bottomContentPadding,
+                        onOpenApps = remember(clearSearchFocus) {
+                            {
+                                clearSearchFocus()
+                                currentTab = DroidSpacesTab.APPS
+                            }
+                        },
+                        onOpenSettings = openSettingsCallback,
+                    )
+
+                    DroidSpacesTab.APPS -> HibernationScreen(
+                        state = state,
+                        onRefresh = onRefresh,
+                        onRefreshAwakeIndicators = onRefreshAwakeIndicators,
+                        onQueryChange = onQueryChange,
+                        onToggleFilter = onToggleFilter,
+                        onSelectSortOrder = onSelectSortOrder,
+                        onEnterBatchMode = onEnterBatchMode,
+                        onExitBatchMode = onExitBatchMode,
+                        onToggleBatchSelection = onToggleBatchSelection,
+                        onToggleSelectAllFiltered = onToggleSelectAllFiltered,
+                        onHibernatePackages = onHibernatePackages,
+                        onInspectPackage = onInspectPackage,
+                        onOpenBatchSheet = onOpenBatchSheet,
+                        onRequestShizuku = onRequestShizuku,
+                        onOpenShizukuApp = onOpenShizukuApp,
+                        onOpenSettings = openSettingsCallback,
+                        onBottomBarCollapsedChange = {},
+                        onEmitMessage = onEmitMessage,
+                        topContentPadding = topContentPadding,
+                        bottomContentPadding = bottomContentPadding,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+
+                    DroidSpacesTab.PANEL -> DroidSpacesControlPanel(
+                        state = state,
+                        logsCount = logs.size,
+                        topContentPadding = topContentPadding,
+                        bottomContentPadding = bottomContentPadding,
+                        onNapAllAwake = {
+                            if (napTargets.isNotEmpty()) {
+                                onHibernatePackages(napTargets, false)
+                            } else {
+                                onEmitMessage("All matching non-exempt apps are already napping.")
+                            }
+                        },
+                        onHardenedNapChange = onHardenedNapChange,
+                        onPlayStorePresetChange = onPlayStorePresetChange,
+                        onWakePlayStore = onWakePlayStore,
+                        onOnePlusCameraPresetChange = onOnePlusCameraPresetChange,
+                        onOpenLogsSheet = {
+                            clearSearchFocus()
+                            onOpenLogsSheet()
+                        },
+                        onOpenSettings = {
+                            clearSearchFocus()
+                            showSettingsPage = true
+                        },
+                    )
+                }
             }
         }
 
-        // DroidSpaces mode: docked bottom bar sitting below the main viewport
+        // Floating transparent top bar over the progressively blurred viewport
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .height(TOP_BAR_HEIGHT)
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (showSettingsPage) {
+                    IconButton(
+                        onClick = {
+                            clearSearchFocus()
+                            showSettingsPage = false
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "Back",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = currentTab.icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                Text(
+                    text = if (showSettingsPage) "Settings" else currentTab.label,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+
+            // On Apps tab: Batch Select, Moon Nap (centered between both, matching size), and Refresh
+            if (!showSettingsPage && currentTab == DroidSpacesTab.APPS) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    IconButton(
+                        onClick = {
+                            clearSearchFocus()
+                            if (state.isBatchMode) {
+                                onExitBatchMode()
+                            } else {
+                                onEnterBatchMode(null)
+                            }
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Checklist,
+                            contentDescription = if (state.isBatchMode) "Exit batch select" else "Batch select apps",
+                            tint = if (state.isBatchMode) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    IconButton(
+                        enabled = !state.isHibernating,
+                        onClick = {
+                            clearSearchFocus()
+                            if (napTargets.isNotEmpty()) {
+                                onHibernatePackages(napTargets, false)
+                            } else {
+                                onEmitMessage("All matching non-exempt apps are already napping.")
+                            }
+                        },
+                    ) {
+                        if (state.isHibernating) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Bedtime,
+                                contentDescription = "Nap awake apps (${napTargets.size})",
+                                tint = if (napTargets.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                    TopBarRefreshButton(
+                        isRefreshing = state.isRefreshing,
+                        onClick = { onRefresh(true) },
+                    )
+                }
+            }
+        }
+
+        // Glassy mode: always-collapsed floating Liquid Glass 3-tab pill
+        if (!useDroidSpacesBar && !showSettingsPage) {
+            LiquidBottomTabs(
+                selectedIndex = currentTab.ordinal,
+                onSelectIndex = { idx ->
+                    clearSearchFocus()
+                    currentTab = DroidSpacesTab.entries[idx]
+                },
+                backdrop = screenBackdrop,
+                tabs = liquidTabs,
+                isDark = darkTheme,
+                enableBlur = state.settings.liquidGlassBottomBar,
+                menuBarTint = state.settings.menuBarTint,
+                collapsed = true,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 12.dp),
+            )
+        }
+
+        // DroidSpaces mode: curved-shoulder bottom bar docked cleanly at BottomCenter
         if (useDroidSpacesBar && !showSettingsPage) {
             DroidSpacesSlidingBottomBar(
                 currentTab = currentTab,
+                darkTheme = darkTheme,
+                cornerSweep = bottomCornerSweepDp,
+                cornerDrop = bottomCornerDropDp,
                 onSelectTab = { tab ->
                     clearSearchFocus()
                     currentTab = tab
                 },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .onSizeChanged { measuredBottomBarHeightPx = it.height.toFloat() },
             )
         }
     }
@@ -430,14 +502,85 @@ private fun TopBarRefreshButton(
             imageVector = Icons.Outlined.Refresh,
             contentDescription = "Refresh apps",
             tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.graphicsLayer { rotationZ = rotation },
+            modifier = Modifier
+                .size(24.dp)
+                .graphicsLayer { rotationZ = rotation },
         )
+    }
+}
+
+private data class AdaptiveTabPillShape(
+    val leftWeight: Float,
+    val rightWeight: Float,
+    val baseRadius: Dp = 18.dp,
+    val sideSweep: Dp = 30.dp,
+    val sideDrop: Dp = 22.dp,
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val w = size.width
+        val h = size.height
+        val basePx = with(density) { baseRadius.toPx() }.coerceAtMost(minOf(w, h) * 0.48f)
+        val sideSweepPx = with(density) { sideSweep.toPx() }.coerceAtMost(w * 0.48f)
+        val sideDropPx = with(density) { sideDrop.toPx() }.coerceAtMost(h * 0.52f)
+
+        val tlSweep = basePx + (sideSweepPx - basePx) * leftWeight
+        val tlDrop = basePx + (sideDropPx - basePx) * leftWeight
+        val trSweep = basePx + (sideSweepPx - basePx) * rightWeight
+        val trDrop = basePx + (sideDropPx - basePx) * rightWeight
+        // Smoothly morphs exponent from circular 2.0 at center to container-matched 2.2 at sides (vertical tangent everywhere)
+        val tlExp = 2.0f + 0.2f * leftWeight
+        val trExp = 2.0f + 0.2f * rightWeight
+
+        val samples = 24
+        val halfPi = (PI / 2.0).toFloat()
+        val path = Path().apply {
+            moveTo(0f, tlDrop)
+            for (i in 1..samples) {
+                val theta = halfPi * (i.toFloat() / samples)
+                val u = cos(theta).coerceIn(0f, 1f)
+                val x = tlSweep * (1f - u)
+                val y = tlDrop * (1f - (1f - u.pow(tlExp)).coerceAtLeast(0f).pow(1f / tlExp))
+                lineTo(x, y)
+            }
+            val rightCornerStart = (w - trSweep).coerceAtLeast(tlSweep)
+            lineTo(rightCornerStart, 0f)
+            for (i in 1..samples) {
+                val theta = halfPi * (i.toFloat() / samples)
+                val u = sin(theta).coerceIn(0f, 1f)
+                val x = rightCornerStart + trSweep * u
+                val y = trDrop * (1f - (1f - u.pow(trExp)).coerceAtLeast(0f).pow(1f / trExp))
+                lineTo(x, y)
+            }
+            lineTo(w, (h - basePx).coerceAtLeast(trDrop))
+            arcTo(
+                rect = Rect(w - 2f * basePx, h - 2f * basePx, w, h),
+                startAngleDegrees = 0f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false,
+            )
+            lineTo(basePx, h)
+            arcTo(
+                rect = Rect(0f, h - 2f * basePx, 2f * basePx, h),
+                startAngleDegrees = 90f,
+                sweepAngleDegrees = 90f,
+                forceMoveTo = false,
+            )
+            close()
+        }
+        return Outline.Generic(path)
     }
 }
 
 @Composable
 private fun DroidSpacesSlidingBottomBar(
     currentTab: DroidSpacesTab,
+    darkTheme: Boolean,
+    cornerSweep: Dp,
+    cornerDrop: Dp,
     onSelectTab: (DroidSpacesTab) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -462,23 +605,43 @@ private fun DroidSpacesSlidingBottomBar(
         }
     }
 
+    val containerShape = remember(cornerSweep, cornerDrop) {
+        UnconventionalBottomBarShape(cornerSweep = cornerSweep, cornerDrop = cornerDrop)
+    }
+    // Shift the green surface slightly toward warm moss-olive green without losing its green hue
+    val warmGreenSurface = lerp(
+        MaterialTheme.colorScheme.surfaceContainerLow,
+        if (darkTheme) Color(0xFF232817) else Color(0xFFF3F6E8),
+        0.36f,
+    )
+    val curvedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.48f)
+
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = containerShape,
+        color = warmGreenSurface,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .drawBehind {
+                    val strokePx = 0.85.dp.toPx()
+                    val sweepPx = cornerSweep.toPx().coerceAtMost(size.width * 0.45f)
+                    val dropPx = cornerDrop.toPx().coerceAtMost(size.height * 0.6f)
+                    val edgePath = UnconventionalBottomBarShape.buildTopEdgePath(size.width, sweepPx, dropPx)
+                    drawPath(
+                        path = edgePath,
+                        color = curvedBorderColor,
+                        style = Stroke(width = strokePx),
+                    )
+                }
                 .navigationBarsPadding(),
         ) {
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-            )
+            Spacer(Modifier.height(6.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
                     .height(54.dp)
                     .onSizeChanged { rowWidthPx = it.width }
                     .pointerInput(tabCount) {
@@ -535,10 +698,13 @@ private fun DroidSpacesSlidingBottomBar(
                         }
                     },
             ) {
-                // Single moving rounded-square highlight sliding across the 3 menus
+                // Single moving pill whose top-left / top-right corners adapt smoothly to match the container corners at either side
                 if (rowWidthPx > 0) {
                     val slotWidthPx = rowWidthPx.toFloat() / tabCount
                     val slotWidthDp = with(density) { slotWidthPx.toDp() }
+                    val sideSweepDp = (cornerSweep - 10.dp).coerceAtLeast(18.dp)
+                    val sideDropDp = (cornerDrop - 3.dp).coerceAtLeast(18.dp)
+                    val pillColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.46f)
                     Box(
                         modifier = Modifier
                             .width(slotWidthDp)
@@ -546,10 +712,27 @@ private fun DroidSpacesSlidingBottomBar(
                             .graphicsLayer {
                                 translationX = indicatorPos.value * slotWidthPx
                             }
-                            .padding(horizontal = 4.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.46f)),
-                    )
+                            .padding(horizontal = 4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val pos = indicatorPos.value
+                                    val leftWeight = (1f - pos).coerceIn(0f, 1f)
+                                    val rightWeight = (pos - 1f).coerceIn(0f, 1f)
+                                    shape = AdaptiveTabPillShape(
+                                        leftWeight = leftWeight,
+                                        rightWeight = rightWeight,
+                                        baseRadius = 18.dp,
+                                        sideSweep = sideSweepDp,
+                                        sideDrop = sideDropDp,
+                                    )
+                                    clip = true
+                                }
+                                .background(pillColor),
+                        )
+                    }
                 }
 
                 Row(

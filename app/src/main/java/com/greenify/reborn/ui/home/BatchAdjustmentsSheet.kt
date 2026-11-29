@@ -157,6 +157,33 @@ fun BatchAdjustmentsSheet(
 
                     SheetCard {
                         Text(
+                            text = "Collected List Membership",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilledTonalButton(
+                                onClick = { onUpdateBatchPolicy { it.copy(isCollected = true) } },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("Add to Collected")
+                            }
+                            OutlinedButton(
+                                onClick = { onUpdateBatchPolicy { it.copy(isCollected = false) } },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("Remove")
+                            }
+                        }
+
+                        InsetLine()
+                        Text(
                             text = "Scheduled Naps Membership",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,

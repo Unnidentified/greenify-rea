@@ -239,12 +239,88 @@ class HibernationEngine(
         }
     }
 
-    suspend fun setStandbyBucket(packages: List<String>, bucket: StandbyBucket): Result<Int> =
-        withContext(Dispatchers.IO) {
-            val userId = Process.myUserHandle().hashCode()
-            val commands = ShellCommandBuilder.buildStandbyBucketCommands(packages, bucket, userId)
-            runPrivilegedBatch(commands, "Set standby bucket '${bucket.label}' on ${packages.size} app(s)")
+    data class StandbyBucketApplyResult(
+        val requested: StandbyBucket,
+        val verifiedBuckets: Map<String, StandbyBucket>,
+    )
+
+    suspend fun setStandbyBucket(
+        packages: List<String>,
+        bucket: StandbyBucket,
+    ): Result<StandbyBucketApplyResult> = withContext(Dispatchers.IO) {
+        val sanitized = ShellCommandBuilder.sanitizePackages(packages)
+        if (sanitized.isEmpty() || bucket.shellArg == null) {
+            return@withContext Result.success(StandbyBucketApplyResult(bucket, emptyMap()))
         }
+        val settings = preferences.state.value
+        val env = repository.inspectEnvironment(
+            preferredMode = settings.workingMode,
+            previousRootVerified = settings.rootVerifiedPreviously,
+        )
+        if (env.resolvedBackend == ResolvedBackend.NON_ROOT) {
+            logStore.warn("CUTOFF", "Cannot set standby bucket '${bucket.label}': Shizuku or Root required.")
+            return@withContext Result.failure(IllegalStateException("Shizuku or Root access is required."))
+        }
+
+        val userId = Process.myUserHandle().hashCode()
+        val commands = ShellCommandBuilder.buildStandbyBucketCommands(
+            packages = sanitized,
+            bucket = bucket,
+            userId = userId,
+            forceIdleBeforeRestrict = true,
+        )
+        val execLines = executeRaw(env.resolvedBackend, commands)
+        val failures = execLines.count { it.exitCode != 0 }
+        if (failures > 0 || execLines.isEmpty()) {
+            val trace = execLines.joinToString("\n") { "[exit=${it.exitCode}] ${it.command} ${it.output}".trim() }
+            logStore.error(env.resolvedBackend.displayName, "Set standby bucket '${bucket.label}' failed", trace)
+            return@withContext Result.failure(IllegalStateException("$failures command(s) failed"))
+        }
+
+        // Verify actual bucket committed by AppStandbyController; retry once if restricted/rare lagged.
+        var verified = readStandbyBuckets(env.resolvedBackend, sanitized, userId)
+        val mismatched = sanitized.filter { pkg -> verified[pkg] != bucket }
+        if (mismatched.isNotEmpty() && (bucket == StandbyBucket.RESTRICTED || bucket == StandbyBucket.RARE)) {
+            delay(140L)
+            val retryCmds = mismatched.flatMap { pkg ->
+                listOf(
+                    "cmd activity make-uid-idle --user $userId $pkg",
+                    "am set-standby-bucket --user $userId $pkg ${bucket.shellArg}",
+                )
+            }
+            executeRaw(env.resolvedBackend, retryCmds)
+            verified = verified + readStandbyBuckets(env.resolvedBackend, mismatched, userId)
+        }
+
+        val detail = sanitized.joinToString("\n") { pkg ->
+            "$pkg -> ${verified[pkg]?.label ?: "Unknown"} (requested: ${bucket.label})"
+        }
+        logStore.exec(
+            env.resolvedBackend.displayName,
+            "Standby bucket '${bucket.label}' on ${sanitized.size} app(s)",
+            detail,
+        )
+        Result.success(StandbyBucketApplyResult(requested = bucket, verifiedBuckets = verified))
+    }
+
+    private suspend fun readStandbyBuckets(
+        backend: ResolvedBackend,
+        packages: List<String>,
+        userId: Int,
+    ): Map<String, StandbyBucket> {
+        if (packages.isEmpty()) return emptyMap()
+        val queries = packages.map { pkg -> "am get-standby-bucket --user $userId $pkg" }
+        val lines = executeRaw(backend, queries)
+        val map = LinkedHashMap<String, StandbyBucket>(packages.size)
+        for (i in packages.indices) {
+            val raw = lines.getOrNull(i)?.output.orEmpty()
+            val parsed = ShellCommandBuilder.parseStandbyBucketOutput(raw)
+            if (parsed != StandbyBucket.UNKNOWN) {
+                map[packages[i]] = parsed
+            }
+        }
+        return map
+    }
 
     suspend fun applyPlayStorePreset(freeze: Boolean): Result<Int> = withContext(Dispatchers.IO) {
         val userId = Process.myUserHandle().hashCode()

@@ -91,6 +91,7 @@ data class MainUiState(
             sortOrder: AppSortOrder = AppSortOrder.AWAKE_FIRST,
         ): List<AppEntry> {
             val q = query.trim()
+            val requireCollected = AppFilterChip.COLLECTED in activeFilters
             val hasUser = AppFilterChip.USER in activeFilters
             val hasSystem = AppFilterChip.SYSTEM in activeFilters
             val hasAwake = AppFilterChip.AWAKE in activeFilters
@@ -100,6 +101,7 @@ data class MainUiState(
             val requireConfigured = AppFilterChip.CONFIGURED in activeFilters
 
             val filtered = apps.filter { app ->
+                val matchesCollected = !requireCollected || app.policy.isCollected
                 val matchesOrigin = if (hasUser || hasSystem) {
                     (hasUser && !app.isSystemApp) || (hasSystem && app.isSystemApp)
                 } else {
@@ -117,7 +119,8 @@ data class MainUiState(
                     app.label.contains(q, ignoreCase = true) ||
                     app.packageName.contains(q, ignoreCase = true)
 
-                matchesOrigin &&
+                matchesCollected &&
+                    matchesOrigin &&
                     matchesState &&
                     matchesRecents &&
                     matchesWakeups &&
@@ -145,6 +148,62 @@ data class MainUiState(
                 )
             }
         }
+
+        fun computeFilterCounts(
+            apps: List<AppEntry>,
+            activeFilters: Set<AppFilterChip>,
+            query: String,
+        ): Map<AppFilterChip, Int> {
+            val q = query.trim()
+            val requireCollected = AppFilterChip.COLLECTED in activeFilters
+            val hasUser = AppFilterChip.USER in activeFilters
+            val hasSystem = AppFilterChip.SYSTEM in activeFilters
+
+            var collected = 0
+            var user = 0
+            var system = 0
+            var awake = 0
+            var napping = 0
+            var inRecents = 0
+            var wakeups = 0
+            var configured = 0
+
+            for (app in apps) {
+                if (q.isNotEmpty() &&
+                    !app.label.contains(q, ignoreCase = true) &&
+                    !app.packageName.contains(q, ignoreCase = true)
+                ) {
+                    continue
+                }
+                if (app.policy.isCollected) collected++
+                if (!requireCollected || app.policy.isCollected) {
+                    if (!app.isSystemApp) user++ else system++
+                }
+                val matchesCollected = !requireCollected || app.policy.isCollected
+                val matchesOrigin = if (hasUser || hasSystem) {
+                    (hasUser && !app.isSystemApp) || (hasSystem && app.isSystemApp)
+                } else {
+                    true
+                }
+                if (matchesCollected && matchesOrigin) {
+                    if (!app.isStopped) awake++ else napping++
+                    if (app.inRecents || app.isPlayingAudio) inRecents++
+                    if (app.wakeupSummary.totalCount > 0) wakeups++
+                    if (!app.policy.isDefault) configured++
+                }
+            }
+
+            return mapOf(
+                AppFilterChip.COLLECTED to collected,
+                AppFilterChip.USER to user,
+                AppFilterChip.SYSTEM to system,
+                AppFilterChip.AWAKE to awake,
+                AppFilterChip.NAPPING to napping,
+                AppFilterChip.IN_RECENTS to inRecents,
+                AppFilterChip.WAKEUPS to wakeups,
+                AppFilterChip.CONFIGURED to configured,
+            )
+        }
     }
 }
 
@@ -161,7 +220,14 @@ class GreenifyViewModel(application: Application) : AndroidViewModel(application
     private val engine = HibernationEngine(application, preferences, repository)
     private val logStore = AppLogStore.getInstance(application)
 
-    private val _uiState = MutableStateFlow(MainUiState(settings = preferences.state.value))
+    private val initialSettings = preferences.state.value
+    private val _uiState = MutableStateFlow(
+        MainUiState(
+            settings = initialSettings,
+            activeFilters = initialSettings.activeFilters,
+            sortOrder = initialSettings.sortOrder,
+        ),
+    )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private val _appDetailsState = MutableStateFlow(AppDetailsUiState())
@@ -445,6 +511,7 @@ class GreenifyViewModel(application: Application) : AndroidViewModel(application
     fun toggleFilter(chip: AppFilterChip) {
         var shouldReloadSystem = false
         var preventedLast = false
+        var savedNext: Set<AppFilterChip>? = null
         _uiState.update { current ->
             val next = current.activeFilters.toMutableSet()
             if (chip in next) {
@@ -459,8 +526,11 @@ class GreenifyViewModel(application: Application) : AndroidViewModel(application
                     shouldReloadSystem = true
                 }
             }
-            current.copy(activeFilters = next)
+            val frozen = next.toSet()
+            savedNext = frozen
+            current.copy(activeFilters = frozen)
         }
+        savedNext?.let { preferences.setActiveFilters(it) }
         if (preventedLast) {
             _events.tryEmit("At least one filter must stay active.")
         } else if (shouldReloadSystem) {
@@ -569,6 +639,7 @@ class GreenifyViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setSortOrder(order: AppSortOrder) {
+        preferences.setSortOrder(order)
         _uiState.update { it.copy(sortOrder = order) }
     }
 
@@ -580,10 +651,41 @@ class GreenifyViewModel(application: Application) : AndroidViewModel(application
 
     fun applyStandbyBucket(packages: List<String>, bucket: StandbyBucket) {
         if (packages.isEmpty()) return
+        // Persist per-app target bucket rule so scheduled/swipe/post-boot runs re-apply after app re-opens
+        preferences.updateBatchAppPolicies(packages) { it.copy(targetBucket = bucket) }
         viewModelScope.launch {
             engine.setStandbyBucket(packages, bucket)
-                .onSuccess {
-                    _events.tryEmit("Set standby bucket to ${bucket.label} for ${packages.size} app(s).")
+                .onSuccess { applyResult ->
+                    val verified = applyResult.verifiedBuckets
+                    if (verified.isNotEmpty()) {
+                        _uiState.update { current ->
+                            val updatedApps = current.allApps.map { app ->
+                                val actual = verified[app.packageName]
+                                if (actual != null && actual != app.standbyBucket) {
+                                    app.copy(standbyBucket = actual)
+                                } else {
+                                    app
+                                }
+                            }
+                            current.copy(allApps = updatedApps)
+                        }
+                    }
+                    val mismatched = packages.mapNotNull { pkg ->
+                        val actual = verified[pkg]
+                        if (actual != null && actual != bucket) actual else null
+                    }
+                    if (mismatched.isEmpty()) {
+                        _events.tryEmit("Set standby bucket to ${bucket.label} for ${packages.size} app(s).")
+                    } else if (packages.size == 1) {
+                        val actual = mismatched.first()
+                        _events.tryEmit(
+                            "Saved ${bucket.label} rule, but Android/ROM kept app in ${actual.label} (OS floor).",
+                        )
+                    } else {
+                        _events.tryEmit(
+                            "Applied ${bucket.label} rule (${packages.size - mismatched.size}/${packages.size} reached ${bucket.label}; others floored by OS).",
+                        )
+                    }
                     refreshAll()
                 }
                 .onFailure { _events.tryEmit("Failed: ${it.message}") }

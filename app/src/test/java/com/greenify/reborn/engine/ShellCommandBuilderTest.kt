@@ -119,6 +119,47 @@ class ShellCommandBuilderTest {
     }
 
     @Test
+    fun `standby bucket quiescing and output parsing handle restricted and rare transitions`() {
+        val cmds = ShellCommandBuilder.buildStandbyBucketCommands(
+            packages = listOf("com.example.app"),
+            bucket = StandbyBucket.RESTRICTED,
+            userId = 0,
+            forceIdleBeforeRestrict = true,
+        )
+        assertEquals(
+            listOf(
+                "am force-stop --user 0 com.example.app",
+                "cmd activity make-uid-idle --user 0 com.example.app",
+                "am set-standby-bucket --user 0 com.example.app restricted",
+            ),
+            cmds,
+        )
+        val activeCmds = ShellCommandBuilder.buildStandbyBucketCommands(
+            packages = listOf("com.example.app"),
+            bucket = StandbyBucket.ACTIVE,
+            userId = 0,
+            forceIdleBeforeRestrict = true,
+        )
+        assertEquals(
+            listOf("am set-standby-bucket --user 0 com.example.app active"),
+            activeCmds,
+        )
+        assertEquals(StandbyBucket.RESTRICTED, ShellCommandBuilder.parseStandbyBucketOutput("45\n"))
+        assertEquals(StandbyBucket.FREQUENT, ShellCommandBuilder.parseStandbyBucketOutput("30"))
+        assertEquals(StandbyBucket.WORKING_SET, ShellCommandBuilder.parseStandbyBucketOutput("20"))
+        assertEquals(StandbyBucket.UNKNOWN, ShellCommandBuilder.parseStandbyBucketOutput("error"))
+
+        val perAppBucketCmds = ShellCommandBuilder.buildHibernationCommands(
+            packages = listOf("com.example.app"),
+            globalShallowMode = false,
+            targetBucket = StandbyBucket.RESTRICTED,
+            perAppPolicies = mapOf("com.example.app" to PerAppPolicy(targetBucket = StandbyBucket.RARE)),
+            userId = 0,
+        )
+        assertTrue(perAppBucketCmds.contains("am set-standby-bucket --user 0 com.example.app rare"))
+    }
+
+    @Test
     fun `parseRecentsPackages extracts standard tasks and ignores launcher and protected packages`() {
         val sample = """
             * Recent #0: Task{3248488 #934 type=standard A=10490:com.greenify.reborn.debug}
@@ -277,6 +318,28 @@ class ShellCommandBuilderTest {
 
         val wakeupsOnly = MainUiState.filterApps(apps, setOf(AppFilterChip.WAKEUPS), "")
         assertEquals(listOf("com.user.nap"), wakeupsOnly.map { it.packageName })
+
+        // Collected filter must sit right after Sort (first chip before USER) and handle user + system apps
+        assertEquals(listOf(AppFilterChip.COLLECTED, AppFilterChip.USER), AppFilterChip.entries.take(2))
+        val mixedApps = listOf(
+            apps[0].copy(policy = PerAppPolicy(isCollected = true)),
+            apps[1],
+            apps[2].copy(policy = PerAppPolicy(isCollected = true)),
+        )
+        assertEquals(
+            listOf("com.user.awake", "com.sys.awake"),
+            MainUiState.filterApps(mixedApps, setOf(AppFilterChip.COLLECTED), "").map { it.packageName },
+        )
+        assertEquals(
+            listOf("com.user.awake"),
+            MainUiState.filterApps(mixedApps, setOf(AppFilterChip.COLLECTED, AppFilterChip.USER), "").map { it.packageName },
+        )
+        val counts = MainUiState.computeFilterCounts(mixedApps, setOf(AppFilterChip.USER), "")
+        assertEquals(2, counts[AppFilterChip.COLLECTED])
+        assertEquals(2, counts[AppFilterChip.USER])
+        assertEquals(1, counts[AppFilterChip.SYSTEM])
+        assertEquals(1, counts[AppFilterChip.AWAKE])
+        assertEquals(1, counts[AppFilterChip.NAPPING])
     }
 
     @Test

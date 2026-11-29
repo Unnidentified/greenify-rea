@@ -54,6 +54,7 @@ enum class StandbyBucket(val label: String, val shellArg: String?) {
 }
 
 enum class AppFilterChip(val label: String) {
+    COLLECTED("Collected"),
     USER("User"),
     SYSTEM("System"),
     AWAKE("Awake"),
@@ -108,18 +109,22 @@ enum class SwipeCloseMode(val displayName: String) {
 @Serializable
 data class PerAppPolicy(
     val includeInScheduledNaps: Boolean = false,
+    val isCollected: Boolean = false,
     val strategy: HibernationStrategy = HibernationStrategy.GLOBAL_DEFAULT,
     val recentsProtection: RecentsProtection = RecentsProtection.INHERIT,
     val autoCloseOnSwipe: SwipeCloseMode = SwipeCloseMode.INHERIT,
     val hardenedNap: HardenedNapMode = HardenedNapMode.INHERIT,
+    val targetBucket: StandbyBucket? = null,
     val trackWakeups: Boolean = true,
 ) {
     val isDefault: Boolean
         get() = !includeInScheduledNaps &&
+            !isCollected &&
             strategy == HibernationStrategy.GLOBAL_DEFAULT &&
             recentsProtection == RecentsProtection.INHERIT &&
             autoCloseOnSwipe == SwipeCloseMode.INHERIT &&
             hardenedNap == HardenedNapMode.INHERIT &&
+            targetBucket == null &&
             trackWakeups
 }
 

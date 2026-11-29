@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
 import com.greenify.reborn.engine.WakeupRecord
+import com.greenify.reborn.model.AppFilterChip
+import com.greenify.reborn.model.AppSortOrder
 import com.greenify.reborn.model.BackupSnapshot
 import com.greenify.reborn.model.HibernationEvent
 import com.greenify.reborn.model.HibernationStrategy
@@ -51,6 +53,8 @@ data class UserSettingsState(
     val playStoreFreezePreset: Boolean = false,
     val onePlusCameraPreset: Boolean = false,
     val includeSystemApps: Boolean = false,
+    val activeFilters: Set<AppFilterChip> = AppPreferences.DEFAULT_ACTIVE_FILTERS,
+    val sortOrder: AppSortOrder = AppSortOrder.AWAKE_FIRST,
     val perAppPolicies: Map<String, PerAppPolicy> = emptyMap(),
     val managedPackages: Set<String> = emptySet(),
     val lastNappedTimestamps: Map<String, Long> = emptyMap(),
@@ -111,6 +115,22 @@ class AppPreferences(context: Context) {
             runCatching { json.decodeFromString<List<HibernationEvent>>(it) }.getOrNull()
         } ?: emptyList()
 
+        val savedFiltersRaw = prefs.getString(KEY_ACTIVE_FILTERS, null)
+        val activeFilters = if (savedFiltersRaw == null) {
+            DEFAULT_ACTIVE_FILTERS
+        } else {
+            savedFiltersRaw.split(',')
+                .mapNotNull { token ->
+                    val trimmed = token.trim()
+                    if (trimmed.isEmpty()) null else runCatching { AppFilterChip.valueOf(trimmed) }.getOrNull()
+                }
+                .toSet()
+                .ifEmpty { DEFAULT_ACTIVE_FILTERS }
+        }
+        val sortOrder = prefs.getString(KEY_SORT_ORDER, null)
+            ?.let { runCatching { AppSortOrder.valueOf(it) }.getOrNull() }
+            ?: AppSortOrder.AWAKE_FIRST
+
         return UserSettingsState(
             workingMode = workingMode,
             rootVerifiedPreviously = prefs.getBoolean(KEY_ROOT_VERIFIED, false),
@@ -143,6 +163,8 @@ class AppPreferences(context: Context) {
             playStoreFreezePreset = prefs.getBoolean(KEY_PLAY_STORE_PRESET, false),
             onePlusCameraPreset = prefs.getBoolean(KEY_ONEPLUS_CAMERA_PRESET, false),
             includeSystemApps = prefs.getBoolean(KEY_INCLUDE_SYSTEM, false),
+            activeFilters = activeFilters,
+            sortOrder = sortOrder,
             perAppPolicies = policies,
             managedPackages = scheduledPackages,
             lastNappedTimestamps = timestamps,
@@ -301,6 +323,16 @@ class AppPreferences(context: Context) {
     fun setIncludeSystemApps(include: Boolean) {
         prefs.edit().putBoolean(KEY_INCLUDE_SYSTEM, include).apply()
         _state.update { it.copy(includeSystemApps = include) }
+    }
+
+    fun setActiveFilters(filters: Set<AppFilterChip>) {
+        prefs.edit().putString(KEY_ACTIVE_FILTERS, filters.joinToString(",") { it.name }).apply()
+        _state.update { it.copy(activeFilters = filters) }
+    }
+
+    fun setSortOrder(order: AppSortOrder) {
+        prefs.edit().putString(KEY_SORT_ORDER, order.name).apply()
+        _state.update { it.copy(sortOrder = order) }
     }
 
     fun updateAppPolicy(packageName: String, transform: (PerAppPolicy) -> PerAppPolicy) {
@@ -539,6 +571,8 @@ class AppPreferences(context: Context) {
         private const val KEY_PLAY_STORE_PRESET = "play_store_freeze_preset"
         private const val KEY_ONEPLUS_CAMERA_PRESET = "oneplus_camera_preset"
         private const val KEY_INCLUDE_SYSTEM = "include_system"
+        private const val KEY_ACTIVE_FILTERS = "active_filters"
+        private const val KEY_SORT_ORDER = "sort_order"
         private const val KEY_PER_APP_POLICIES = "per_app_policies"
         private const val KEY_MANAGED_PACKAGES = "managed_packages"
         private const val KEY_LEGACY_GREENIFIED_PACKAGES = "greenified_packages"
@@ -546,6 +580,7 @@ class AppPreferences(context: Context) {
         private const val KEY_WAKEUP_RECORDS = "wakeup_records"
         private const val KEY_HISTORY = "hibernation_history"
 
+        val DEFAULT_ACTIVE_FILTERS: Set<AppFilterChip> = setOf(AppFilterChip.USER, AppFilterChip.AWAKE)
         private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$")
     }
 }

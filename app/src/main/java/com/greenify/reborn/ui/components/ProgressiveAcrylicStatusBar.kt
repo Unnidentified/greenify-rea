@@ -16,31 +16,112 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.blur.BlurRadiusSpec
 import androidx.compose.ui.graphics.blur.BlurStop
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+
+/**
+ * Computes the vertical drop offset along a tangent-continuous superellipse (`drop * (1 - (1 - u^2.2)^(1/2.2))`),
+ * shared verbatim between the bottom bar Compose [Shape] and the AGSL progressive edge contour shader.
+ */
+fun bottomBarCornerOffsetPx(
+    x: Float,
+    totalWidthPx: Float,
+    cornerSweepPx: Float,
+    cornerDropPx: Float,
+): Float {
+    if (cornerSweepPx <= 0.5f || cornerDropPx <= 0.5f || totalWidthPx <= 0f) return 0f
+    val edgeDistX = min(x, (totalWidthPx - x).coerceAtLeast(0f))
+    val u = ((cornerSweepPx - edgeDistX) / cornerSweepPx).coerceIn(0f, 1f)
+    return cornerDropPx * (1f - (1f - u.pow(2.2f)).coerceAtLeast(0f).pow(1f / 2.2f))
+}
+
+/**
+ * Rounded top-border shape sitting between a tight corner (`18.dp`) and full swoop (`54.dp`),
+ * leaning smoothly toward the rounder shoulder (`40.dp x 24.dp`) and paired 1:1 with edge blur.
+ */
+class UnconventionalBottomBarShape(
+    private val cornerSweep: Dp = 40.dp,
+    private val cornerDrop: Dp = 24.dp,
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val w = size.width
+        val h = size.height
+        val sweepPx = with(density) { cornerSweep.toPx() }.coerceAtMost(w * 0.45f)
+        val dropPx = with(density) { cornerDrop.toPx() }.coerceAtMost(h * 0.6f)
+        val path = buildTopEdgePath(w, sweepPx, dropPx).apply {
+            lineTo(w, h)
+            lineTo(0f, h)
+            close()
+        }
+        return Outline.Generic(path)
+    }
+
+    companion object {
+        fun buildTopEdgePath(widthPx: Float, sweepPx: Float, dropPx: Float): Path {
+            val path = Path()
+            val samples = 24
+            val halfPi = (PI / 2.0).toFloat()
+            path.moveTo(0f, dropPx)
+            for (i in 1..samples) {
+                val theta = halfPi * (i.toFloat() / samples)
+                // Cosine-spaced x sample keeps high curvature precision near the vertical edge
+                val x = sweepPx * (1f - cos(theta))
+                val y = bottomBarCornerOffsetPx(x, widthPx, sweepPx, dropPx)
+                path.lineTo(x, y)
+            }
+            val rightStart = (widthPx - sweepPx).coerceAtLeast(sweepPx)
+            path.lineTo(rightStart, 0f)
+            for (i in 1..samples) {
+                val theta = halfPi * (i.toFloat() / samples)
+                val x = rightStart + sweepPx * sin(theta)
+                val y = bottomBarCornerOffsetPx(x, widthPx, sweepPx, dropPx)
+                path.lineTo(x, y)
+            }
+            return path
+        }
+    }
+}
 
 /**
  * Dual-edge progressive blur ported from `sameerasw/essentials` (`ProgressiveBlurModifier.kt`),
  * using Jetpack Compose UI `1.13.0-alpha03`'s native `Modifier.blur { BlurRadiusSpec.verticalGradient(...) }`
- * in ONE single RenderEffect pass (top + optional tiny bottom border edge), paired with an API 33+
- * floating-point C2 scrim, fine organic grain on bright & medium tones, and TPDF dithering.
+ * in ONE single RenderEffect pass (top + curved, multi-step bottom border edge), paired with an
+ * API 33+ floating-point C2 scrim, fine organic grain on bright & medium tones, and TPDF dithering.
  */
 fun Modifier.progressiveEdgeBlur(
     topHeightPx: Float,
     bottomHeightPx: Float = 0f,
+    bottomInsetPx: Float = 0f,
+    bottomCornerSweepPx: Float = 0f,
+    bottomCornerDropPx: Float = 0f,
     isDark: Boolean,
     enableBlur: Boolean,
     blurRadiusPx: Float = 40f,
     topFadeAlpha: Float = if (isDark) 0.56f else 0.62f,
-    bottomFadeAlpha: Float = if (isDark) 0.88f else 0.82f,
+    bottomFadeAlpha: Float = if (isDark) 0.84f else 0.78f,
     edgeTreatment: BlurredEdgeTreatment = BlurredEdgeTreatment.Rectangle,
 ): Modifier = composed {
     if (topHeightPx <= 0f && bottomHeightPx <= 0f) return@composed this
@@ -57,15 +138,18 @@ fun Modifier.progressiveEdgeBlur(
     val effectiveTopAlpha = if (activeBlur) topFadeAlpha else 0.94f
     val effectiveBottomAlpha = if (activeBlur) bottomFadeAlpha else 0.94f
     val blurRadiusDp = with(density) { blurRadiusPx.toDp() }
+    var viewportWidthPx by remember { mutableStateOf(0f) }
     var viewportHeightPx by remember { mutableStateOf(0f) }
 
     val sizeTracker = Modifier.onSizeChanged { intSize ->
+        val w = intSize.width.toFloat()
         val h = intSize.height.toFloat()
+        if (w != viewportWidthPx) viewportWidthPx = w
         if (h != viewportHeightPx) viewportHeightPx = h
     }
 
     val blurModifier = if (activeBlur) {
-        val blurSpecCache = remember(topHeightPx, bottomHeightPx, blurRadiusDp) {
+        val blurSpecCache = remember(topHeightPx, bottomHeightPx, bottomInsetPx, bottomCornerDropPx, blurRadiusDp) {
             object {
                 var lastSizeHeightPx: Float = -1f
                 var lastSpec: BlurRadiusSpec? = null
@@ -80,11 +164,11 @@ fun Modifier.progressiveEdgeBlur(
             } else {
                 val spec = if (sizeHeightPx > 0f) {
                     val topFrac = (topHeightPx / sizeHeightPx).coerceIn(0f, 0.98f)
-                    val bottomFrac = (bottomHeightPx / sizeHeightPx).coerceIn(0f, (0.98f - topFrac).coerceAtLeast(0f))
-                    // Keep stop count compact (max 10 stops) so Compose variable blur evaluates fast
+                    val bottomVisibleReachPx = (bottomHeightPx + bottomInsetPx).coerceAtLeast(0f)
+                    // 5 top stops + 11 bottom stops = 16 stops (Compose max) for gradual multi-level bottom fade
                     val topSteps = 4
-                    val bottomSteps = 3
-                    val stops = ArrayList<BlurStop>(10)
+                    val bottomSteps = 10
+                    val stops = ArrayList<BlurStop>(16)
                     if (topFrac > 0.001f) {
                         for (i in 0..topSteps) {
                             val t = i.toFloat() / topSteps
@@ -94,14 +178,18 @@ fun Modifier.progressiveEdgeBlur(
                     } else {
                         stops.add(BlurStop(0.0f, 0.dp))
                     }
-                    if (bottomFrac > 0.001f) {
-                        val bottomStartFrac = (1f - bottomFrac).coerceAtLeast(topFrac)
+                    if (bottomHeightPx > 0.5f && bottomVisibleReachPx > 0.5f) {
+                        val bottomStartPx = (sizeHeightPx - bottomVisibleReachPx).coerceAtLeast(topHeightPx)
+                        val bottomEndPx = (sizeHeightPx - bottomInsetPx + bottomCornerDropPx).coerceIn(bottomStartPx + 1f, sizeHeightPx)
+                        val spanPx = (bottomEndPx - bottomStartPx).coerceAtLeast(1f)
                         for (i in 0..bottomSteps) {
                             val t = i.toFloat() / bottomSteps
-                            val s = t * t * t * (t * (t * 6f - 15f) + 10f)
-                            val frac = (bottomStartFrac + bottomFrac * t).coerceIn(0f, 1f)
+                            val smooth = t * t * t * (t * (t * 6f - 15f) + 10f)
+                            // Concave power ramp guarantees multi-level faint blur entry before deepening
+                            val ramp = smooth.pow(1.65f)
+                            val frac = ((bottomStartPx + spanPx * t) / sizeHeightPx).coerceIn(0f, 1f)
                             if (stops.lastOrNull()?.fraction?.let { frac > it + 0.0005f } != false) {
-                                stops.add(BlurStop(frac, blurRadiusDp * s))
+                                stops.add(BlurStop(frac, blurRadiusDp * ramp))
                             }
                         }
                         if ((stops.lastOrNull()?.fraction ?: 0f) < 0.999f) {
@@ -143,13 +231,14 @@ fun Modifier.progressiveEdgeBlur(
                 drawRect(brush = topBrush)
             }
             if (bottomHeightPx > 0f) {
-                val startY = (size.height - bottomHeightPx).coerceAtLeast(0f)
+                val barTop = (size.height - bottomInsetPx).coerceAtLeast(0f)
+                val startY = (barTop - bottomHeightPx).coerceAtLeast(0f)
                 val bottomBrush = Brush.verticalGradient(
                     0.0f to Color.Transparent,
-                    0.5f to bgColor.copy(alpha = effectiveBottomAlpha * 0.45f),
+                    0.5f to bgColor.copy(alpha = effectiveBottomAlpha * 0.36f),
                     1.0f to bgColor.copy(alpha = effectiveBottomAlpha),
                     startY = startY,
-                    endY = size.height,
+                    endY = (barTop + bottomCornerDropPx).coerceAtMost(size.height),
                 )
                 drawRect(brush = bottomBrush)
             }
@@ -158,11 +247,15 @@ fun Modifier.progressiveEdgeBlur(
         Modifier
     }
 
-    val shaderModifier = if (useShaderPass && viewportHeightPx > 0f) {
+    val shaderModifier = if (useShaderPass && viewportHeightPx > 0f && viewportWidthPx > 0f) {
         rememberEdgeGrainModifier(
+            viewWidthPx = viewportWidthPx,
             viewHeightPx = viewportHeightPx,
             topHeightPx = topHeightPx,
             bottomHeightPx = bottomHeightPx,
+            bottomInsetPx = bottomInsetPx,
+            bottomCornerSweepPx = bottomCornerSweepPx,
+            bottomCornerDropPx = bottomCornerDropPx,
             bgColor = bgColor,
             topAlpha = effectiveTopAlpha,
             bottomAlpha = effectiveBottomAlpha,
@@ -181,19 +274,39 @@ fun Modifier.progressiveEdgeBlur(
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private fun Modifier.rememberEdgeGrainModifier(
+    viewWidthPx: Float,
     viewHeightPx: Float,
     topHeightPx: Float,
     bottomHeightPx: Float,
+    bottomInsetPx: Float,
+    bottomCornerSweepPx: Float,
+    bottomCornerDropPx: Float,
     bgColor: Color,
     topAlpha: Float,
     bottomAlpha: Float,
     isDark: Boolean,
 ): Modifier = composed {
-    val renderEffect = remember(viewHeightPx, topHeightPx, bottomHeightPx, bgColor, topAlpha, bottomAlpha, isDark) {
+    val renderEffect = remember(
+        viewWidthPx,
+        viewHeightPx,
+        topHeightPx,
+        bottomHeightPx,
+        bottomInsetPx,
+        bottomCornerSweepPx,
+        bottomCornerDropPx,
+        bgColor,
+        topAlpha,
+        bottomAlpha,
+        isDark,
+    ) {
         val shader = RuntimeShader(PROGRESSIVE_EDGE_GRAIN_SHADER).apply {
+            setFloatUniform("viewWidth", viewWidthPx.coerceAtLeast(1f))
             setFloatUniform("viewHeight", viewHeightPx.coerceAtLeast(1f))
             setFloatUniform("topHeight", topHeightPx.coerceAtLeast(0f))
             setFloatUniform("bottomHeight", bottomHeightPx.coerceAtLeast(0f))
+            setFloatUniform("bottomInset", bottomInsetPx.coerceAtLeast(0f))
+            setFloatUniform("bottomCornerSweep", bottomCornerSweepPx.coerceAtLeast(0f))
+            setFloatUniform("bottomCornerDrop", bottomCornerDropPx.coerceAtLeast(0f))
             setFloatUniform("bgColor", bgColor.red, bgColor.green, bgColor.blue)
             setFloatUniform("topAlpha", topAlpha)
             setFloatUniform("bottomAlpha", bottomAlpha)
@@ -209,9 +322,13 @@ private fun Modifier.rememberEdgeGrainModifier(
 
 private const val PROGRESSIVE_EDGE_GRAIN_SHADER = """
     uniform shader content;
+    uniform float viewWidth;
     uniform float viewHeight;
     uniform float topHeight;
     uniform float bottomHeight;
+    uniform float bottomInset;
+    uniform float bottomCornerSweep;
+    uniform float bottomCornerDrop;
     uniform float3 bgColor;
     uniform float topAlpha;
     uniform float bottomAlpha;
@@ -249,26 +366,38 @@ private const val PROGRESSIVE_EDGE_GRAIN_SHADER = """
     half4 main(float2 fragCoord) {
         half4 src = content.eval(fragCoord);
 
-        float bottomStart = viewHeight - bottomHeight;
         bool inTop = topHeight > 0.5 && fragCoord.y < topHeight;
-        bool inBottom = bottomHeight > 0.5 && fragCoord.y > bottomStart;
+
+        float edgeDistX = min(fragCoord.x, max(viewWidth - fragCoord.x, 0.0));
+        float cornerU = bottomCornerSweep > 0.5
+            ? clamp((bottomCornerSweep - edgeDistX) / bottomCornerSweep, 0.0, 1.0)
+            : 0.0;
+        float cornerOffset = bottomCornerDrop * (1.0 - pow(max(1.0 - pow(cornerU, 2.2), 0.0), 1.0 / 2.2));
+        float barTopY = (viewHeight - bottomInset) + cornerOffset;
+        float bottomBlurStartY = barTopY - bottomHeight;
+        bool inBottom = bottomHeight > 0.5 && fragCoord.y > bottomBlurStartY;
+
         if (!inTop && !inBottom) {
             return src;
         }
 
         float blurFactor = 0.0;
         float targetAlpha = 0.0;
+        float grainFactor = 0.0;
         if (inTop) {
             float progress = clamp(fragCoord.y / max(topHeight, 1.0), 0.0, 1.0);
             blurFactor = 1.0 - smootherstep(progress);
             targetAlpha = topAlpha;
+            grainFactor = pow(blurFactor, 0.85);
         }
         if (inBottom) {
-            float progress = clamp((fragCoord.y - bottomStart) / max(bottomHeight, 1.0), 0.0, 1.0);
-            float bf = smootherstep(progress);
+            float progress = clamp((fragCoord.y - bottomBlurStartY) / max(bottomHeight, 1.0), 0.0, 1.0);
+            float bf = pow(smootherstep(progress), 1.45);
             if (bf > blurFactor) {
                 blurFactor = bf;
                 targetAlpha = bottomAlpha;
+                // Keep bottom grain progressive: invisible at onset, gradually blooming into deeper blur levels
+                grainFactor = smoothstep(0.04, 0.92, bf) * pow(bf, 1.45);
             }
         }
         if (blurFactor <= 0.0005) {
@@ -290,13 +419,13 @@ private const val PROGRESSIVE_EDGE_GRAIN_SHADER = """
         float scrimAlpha = targetAlpha * blurFactor;
         float3 col = mix(unpremul, bgColor, scrimAlpha);
 
-        if (surfaceMask > 0.001) {
+        if (surfaceMask > 0.001 && grainFactor > 0.001) {
             float coarse = valueNoise(fragCoord / 1.45) - 0.5;
             float fine = valueNoise(fragCoord / 0.92 + float2(17.3, 41.9)) - 0.5;
             float organicGrain = coarse * 0.50 + fine * 0.50;
             float toneScale = mix(0.48, 1.0, smoothstep(0.10, 0.48, contrast));
             float grainAmp = (isDark > 0.5 ? 0.115 : 0.095) * toneScale;
-            float gate = surfaceMask * pow(blurFactor, 0.75);
+            float gate = surfaceMask * grainFactor;
             col = clamp(col + organicGrain * grainAmp * gate, 0.0, 1.0);
         }
 

@@ -9,16 +9,20 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            val prefs = AppPreferences(context.applicationContext).state.value
+            val appCtx = context.applicationContext
+            val prefs = AppPreferences(appCtx).state.value
             AutoHibernationScheduler.syncPeriodicSchedule(
-                context = context.applicationContext,
+                context = appCtx,
                 enabled = prefs.autoHibernationEnabled,
                 intervalMinutes = prefs.autoHibernationIntervalMinutes,
             )
             RecentsSwipeMonitorService.sync(
-                context = context.applicationContext,
+                context = appCtx,
                 settings = prefs,
             )
+            if (action == Intent.ACTION_BOOT_COMPLETED) {
+                AutoHibernationScheduler.enqueueBootApply(appCtx)
+            }
         }
     }
 }

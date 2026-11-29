@@ -153,6 +153,7 @@ object ShellCommandBuilder {
                 return@flatMap buildPlayStorePresetCommands(freeze = true, userId = userId)
             }
 
+            val pkgBucketArg = policy.targetBucket?.shellArg ?: bucketArg
             val useHardened = when (policy.hardenedNap) {
                 HardenedNapMode.ENABLED -> true
                 HardenedNapMode.DISABLED -> false
@@ -162,25 +163,25 @@ object ShellCommandBuilder {
             val cmds = mutableListOf<String>()
             when (strategy) {
                 HibernationStrategy.SHALLOW_STANDBY -> {
-                    cmds += "am set-standby-bucket --user $userId $pkg $bucketArg"
+                    cmds += "am set-standby-bucket --user $userId $pkg $pkgBucketArg"
                 }
                 HibernationStrategy.DEEP_FREEZE -> {
                     cmds += "am force-stop --user $userId $pkg"
                     cmds += "cmd app_hibernation set-state --user $userId $pkg true"
-                    cmds += "am set-standby-bucket --user $userId $pkg $bucketArg"
+                    cmds += "am set-standby-bucket --user $userId $pkg $pkgBucketArg"
                 }
                 HibernationStrategy.DEEP_FORCE_STOP -> {
                     cmds += "am force-stop --user $userId $pkg"
                     cmds += "cmd activity make-uid-idle --user $userId $pkg"
-                    cmds += "am set-standby-bucket --user $userId $pkg $bucketArg"
+                    cmds += "am set-standby-bucket --user $userId $pkg $pkgBucketArg"
                 }
                 HibernationStrategy.GLOBAL_DEFAULT -> {
                     if (globalShallowMode) {
-                        cmds += "am set-standby-bucket --user $userId $pkg $bucketArg"
+                        cmds += "am set-standby-bucket --user $userId $pkg $pkgBucketArg"
                     } else {
                         cmds += "am force-stop --user $userId $pkg"
                         cmds += "cmd activity make-uid-idle --user $userId $pkg"
-                        cmds += "am set-standby-bucket --user $userId $pkg $bucketArg"
+                        cmds += "am set-standby-bucket --user $userId $pkg $pkgBucketArg"
                     }
                 }
                 HibernationStrategy.EXEMPT -> Unit
@@ -222,12 +223,34 @@ object ShellCommandBuilder {
         packages: Iterable<String>,
         bucket: StandbyBucket,
         userId: Int = 0,
+        forceIdleBeforeRestrict: Boolean = false,
     ): List<String> {
         val arg = bucket.shellArg ?: return emptyList()
-        return sanitizePackages(packages).map { pkg ->
-            "am set-standby-bucket --user $userId $pkg $arg"
+        val shouldQuiesce = forceIdleBeforeRestrict &&
+            (bucket == StandbyBucket.RESTRICTED || bucket == StandbyBucket.RARE)
+        return sanitizePackages(packages).flatMap { pkg ->
+            if (shouldQuiesce) {
+                listOf(
+                    "am force-stop --user $userId $pkg",
+                    "cmd activity make-uid-idle --user $userId $pkg",
+                    "am set-standby-bucket --user $userId $pkg $arg",
+                )
+            } else {
+                listOf("am set-standby-bucket --user $userId $pkg $arg")
+            }
         }
     }
+
+    fun parseStandbyBucketOutput(output: String): StandbyBucket =
+        when (output.trim().toIntOrNull()) {
+            5 -> StandbyBucket.EXEMPTED
+            10 -> StandbyBucket.ACTIVE
+            20 -> StandbyBucket.WORKING_SET
+            30 -> StandbyBucket.FREQUENT
+            40 -> StandbyBucket.RARE
+            45, 50 -> StandbyBucket.RESTRICTED
+            else -> StandbyBucket.UNKNOWN
+        }
 
     fun buildAppOpCommands(
         packages: Iterable<String>,
